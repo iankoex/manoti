@@ -107,10 +107,4 @@ struct MovementRulesTests {
         #expect(MovementRules.directionCompatible(entry: out, message: incoming))
     }
 
-    @Test("Old reference matches stay inside the window")
-    func window() {
-        let now = Date()
-        #expect(MovementRules.isWithinWindow(now, now.addingTimeInterval(-3600)))
-        #expect(!MovementRules.isWithinWindow(now, now.addingTimeInterval(-49 * 3600)))
-    }
 }

@@ -13,7 +13,7 @@ import Foundation
 /// Dates use ISO-8601 with fractional seconds; `Decimal` values are strings so no binary
 /// floating-point conversion ever happens.
 nonisolated public struct BackupDocument: Codable, Sendable {
-    public static let currentSchemaVersion = 2
+    public static let currentSchemaVersion = 3
 
     public var schemaVersion: Int
     /// SHA-256 of the document encoded with this field empty. Optional so backups written
@@ -30,6 +30,8 @@ nonisolated public struct BackupDocument: Codable, Sendable {
     public var merchantAliases: [BackupMerchantAlias]
     /// Optional so backups written before inbox learning still decode.
     public var ingestMemories: [BackupIngestMemory]?
+    /// Optional so backups written before suggestion outcomes still decode.
+    public var suggestionOutcomes: [BackupSuggestionOutcome]?
     public var smartRules: [BackupSmartRule]
     public var parseRuleSets: [BackupParseRuleSet]
     public var parseRules: [BackupParseRule]
@@ -45,6 +47,8 @@ nonisolated public struct BackupDocument: Codable, Sendable {
     public var sinkingFundContributions: [BackupSinkingFundContribution]
     public var goals: [BackupGoal]
     public var budgetAlerts: [BackupBudgetAlert]
+    /// Optional so backups written before delivery identities still restore.
+    public var notificationAlerts: [BackupNotificationAlert]?
     /// Optional so version 1 files still decode.
     public var tags: [BackupTag]?
     public var lines: [BackupLedgerEntryLine]?
@@ -61,6 +65,7 @@ nonisolated public struct BackupDocument: Codable, Sendable {
         merchantMemories: [BackupMerchantMemory],
         merchantAliases: [BackupMerchantAlias],
         ingestMemories: [BackupIngestMemory]? = nil,
+        suggestionOutcomes: [BackupSuggestionOutcome]? = nil,
         smartRules: [BackupSmartRule],
         parseRuleSets: [BackupParseRuleSet],
         parseRules: [BackupParseRule],
@@ -76,6 +81,7 @@ nonisolated public struct BackupDocument: Codable, Sendable {
         sinkingFundContributions: [BackupSinkingFundContribution],
         goals: [BackupGoal],
         budgetAlerts: [BackupBudgetAlert],
+        notificationAlerts: [BackupNotificationAlert]? = nil,
         tags: [BackupTag]? = nil,
         lines: [BackupLedgerEntryLine]? = nil,
         checksum: String? = nil
@@ -92,6 +98,7 @@ nonisolated public struct BackupDocument: Codable, Sendable {
         self.merchantMemories = merchantMemories
         self.merchantAliases = merchantAliases
         self.ingestMemories = ingestMemories
+        self.suggestionOutcomes = suggestionOutcomes
         self.smartRules = smartRules
         self.parseRuleSets = parseRuleSets
         self.parseRules = parseRules
@@ -107,6 +114,7 @@ nonisolated public struct BackupDocument: Codable, Sendable {
         self.sinkingFundContributions = sinkingFundContributions
         self.goals = goals
         self.budgetAlerts = budgetAlerts
+        self.notificationAlerts = notificationAlerts
         self.tags = tags
         self.lines = lines
     }
@@ -206,12 +214,28 @@ nonisolated public struct BackupAppSettings: Codable, Sendable {
     public var weekStartsOn: Int
     public var lockEnabled: Bool
     public var lockAfterSeconds: Int
-    public var notificationsEnabled: Bool
-    public var dailyReminderEnabled: Bool
-    public var inboxReminderEnabled: Bool
-    public var weeklySummaryEnabled: Bool
-    public var budgetAlertsEnabled: Bool
-    public var largeTransactionAlertsEnabled: Bool
+    /// Optional so an older file cannot overwrite a category the person has since disabled.
+    public var notificationsEnabled: Bool?
+    public var dailyReminderEnabled: Bool?
+    public var inboxReminderEnabled: Bool?
+    public var weeklySummaryEnabled: Bool?
+    public var budgetAlertsEnabled: Bool?
+    public var largeTransactionAlertsEnabled: Bool?
+    /// Added after the first notification screens; nil means "leave the device value alone".
+    public var everyTransactionAlertsEnabled: Bool?
+    public var transactionReviewAlertsEnabled: Bool?
+    /// Phase 4 delivery and privacy fields are optional so an older backup preserves the
+    /// target device's values.
+    public var transactionAlertDeliveryModeRaw: String?
+    public var transactionAlertDailyCap: Int?
+    public var notificationPrivacyLevelRaw: String?
+    /// Phase 3 schedule fields are optional so an older backup preserves the target device.
+    public var reminderTimesMinutesCSV: String?
+    public var activeWeekdaysMask: Int?
+    public var routineReminderDailyCap: Int?
+    public var quietHoursEnabled: Bool?
+    public var quietHoursStartMinutes: Int?
+    public var quietHoursEndMinutes: Int?
     public var privacyModeEnabled: Bool
     public var largeTransactionThresholdMinor: Int64
     public var lastNotificationScanAt: Date?
@@ -226,12 +250,23 @@ nonisolated public struct BackupAppSettings: Codable, Sendable {
         weekStartsOn: Int,
         lockEnabled: Bool,
         lockAfterSeconds: Int,
-        notificationsEnabled: Bool,
-        dailyReminderEnabled: Bool,
-        inboxReminderEnabled: Bool,
-        weeklySummaryEnabled: Bool,
-        budgetAlertsEnabled: Bool,
-        largeTransactionAlertsEnabled: Bool,
+        notificationsEnabled: Bool?,
+        dailyReminderEnabled: Bool?,
+        inboxReminderEnabled: Bool?,
+        weeklySummaryEnabled: Bool?,
+        budgetAlertsEnabled: Bool?,
+        largeTransactionAlertsEnabled: Bool?,
+        everyTransactionAlertsEnabled: Bool? = nil,
+        transactionReviewAlertsEnabled: Bool? = nil,
+        transactionAlertDeliveryModeRaw: String? = nil,
+        transactionAlertDailyCap: Int? = nil,
+        notificationPrivacyLevelRaw: String? = nil,
+        reminderTimesMinutesCSV: String? = nil,
+        activeWeekdaysMask: Int? = nil,
+        routineReminderDailyCap: Int? = nil,
+        quietHoursEnabled: Bool? = nil,
+        quietHoursStartMinutes: Int? = nil,
+        quietHoursEndMinutes: Int? = nil,
         privacyModeEnabled: Bool,
         largeTransactionThresholdMinor: Int64,
         lastNotificationScanAt: Date?,
@@ -251,6 +286,17 @@ nonisolated public struct BackupAppSettings: Codable, Sendable {
         self.weeklySummaryEnabled = weeklySummaryEnabled
         self.budgetAlertsEnabled = budgetAlertsEnabled
         self.largeTransactionAlertsEnabled = largeTransactionAlertsEnabled
+        self.everyTransactionAlertsEnabled = everyTransactionAlertsEnabled
+        self.transactionReviewAlertsEnabled = transactionReviewAlertsEnabled
+        self.transactionAlertDeliveryModeRaw = transactionAlertDeliveryModeRaw
+        self.transactionAlertDailyCap = transactionAlertDailyCap
+        self.notificationPrivacyLevelRaw = notificationPrivacyLevelRaw
+        self.reminderTimesMinutesCSV = reminderTimesMinutesCSV
+        self.activeWeekdaysMask = activeWeekdaysMask
+        self.routineReminderDailyCap = routineReminderDailyCap
+        self.quietHoursEnabled = quietHoursEnabled
+        self.quietHoursStartMinutes = quietHoursStartMinutes
+        self.quietHoursEndMinutes = quietHoursEndMinutes
         self.privacyModeEnabled = privacyModeEnabled
         self.largeTransactionThresholdMinor = largeTransactionThresholdMinor
         self.lastNotificationScanAt = lastNotificationScanAt
@@ -272,6 +318,17 @@ nonisolated public struct BackupAppSettings: Codable, Sendable {
         case weeklySummaryEnabled
         case budgetAlertsEnabled
         case largeTransactionAlertsEnabled
+        case everyTransactionAlertsEnabled
+        case transactionReviewAlertsEnabled
+        case transactionAlertDeliveryModeRaw
+        case transactionAlertDailyCap
+        case notificationPrivacyLevelRaw
+        case reminderTimesMinutesCSV
+        case activeWeekdaysMask
+        case routineReminderDailyCap
+        case quietHoursEnabled
+        case quietHoursStartMinutes
+        case quietHoursEndMinutes
         case privacyModeEnabled
         case largeTransactionThresholdMinor
         case lastNotificationScanAt
@@ -290,13 +347,34 @@ nonisolated public struct BackupAppSettings: Codable, Sendable {
         weekStartsOn = try container.decode(Int.self, forKey: .weekStartsOn)
         lockEnabled = try container.decode(Bool.self, forKey: .lockEnabled)
         lockAfterSeconds = try container.decode(Int.self, forKey: .lockAfterSeconds)
-        notificationsEnabled = try container.decode(Bool.self, forKey: .notificationsEnabled)
-        dailyReminderEnabled = try container.decodeIfPresent(Bool.self, forKey: .dailyReminderEnabled) ?? true
-        inboxReminderEnabled = try container.decodeIfPresent(Bool.self, forKey: .inboxReminderEnabled) ?? true
-        weeklySummaryEnabled = try container.decodeIfPresent(Bool.self, forKey: .weeklySummaryEnabled) ?? true
-        budgetAlertsEnabled = try container.decodeIfPresent(Bool.self, forKey: .budgetAlertsEnabled) ?? true
+        notificationsEnabled = try container.decodeIfPresent(Bool.self, forKey: .notificationsEnabled)
+        dailyReminderEnabled = try container.decodeIfPresent(Bool.self, forKey: .dailyReminderEnabled)
+        inboxReminderEnabled = try container.decodeIfPresent(Bool.self, forKey: .inboxReminderEnabled)
+        weeklySummaryEnabled = try container.decodeIfPresent(Bool.self, forKey: .weeklySummaryEnabled)
+        budgetAlertsEnabled = try container.decodeIfPresent(Bool.self, forKey: .budgetAlertsEnabled)
         largeTransactionAlertsEnabled =
-            try container.decodeIfPresent(Bool.self, forKey: .largeTransactionAlertsEnabled) ?? true
+            try container.decodeIfPresent(Bool.self, forKey: .largeTransactionAlertsEnabled)
+        everyTransactionAlertsEnabled =
+            try container.decodeIfPresent(Bool.self, forKey: .everyTransactionAlertsEnabled)
+        transactionReviewAlertsEnabled =
+            try container.decodeIfPresent(Bool.self, forKey: .transactionReviewAlertsEnabled)
+        transactionAlertDeliveryModeRaw =
+            try container.decodeIfPresent(String.self, forKey: .transactionAlertDeliveryModeRaw)
+        transactionAlertDailyCap =
+            try container.decodeIfPresent(Int.self, forKey: .transactionAlertDailyCap)
+        notificationPrivacyLevelRaw =
+            try container.decodeIfPresent(String.self, forKey: .notificationPrivacyLevelRaw)
+        reminderTimesMinutesCSV =
+            try container.decodeIfPresent(String.self, forKey: .reminderTimesMinutesCSV)
+        activeWeekdaysMask = try container.decodeIfPresent(Int.self, forKey: .activeWeekdaysMask)
+        routineReminderDailyCap =
+            try container.decodeIfPresent(Int.self, forKey: .routineReminderDailyCap)
+        quietHoursEnabled =
+            try container.decodeIfPresent(Bool.self, forKey: .quietHoursEnabled)
+        quietHoursStartMinutes =
+            try container.decodeIfPresent(Int.self, forKey: .quietHoursStartMinutes)
+        quietHoursEndMinutes =
+            try container.decodeIfPresent(Int.self, forKey: .quietHoursEndMinutes)
         privacyModeEnabled = try container.decode(Bool.self, forKey: .privacyModeEnabled)
         largeTransactionThresholdMinor = try container.decode(Int64.self, forKey: .largeTransactionThresholdMinor)
         lastNotificationScanAt = try container.decodeIfPresent(Date.self, forKey: .lastNotificationScanAt)
@@ -1215,5 +1293,111 @@ nonisolated public struct BackupIngestMemory: Codable, Sendable {
         self.hitCount = hitCount
         self.lastSeenAt = lastSeenAt
         self.createdAt = createdAt
+    }
+}
+
+nonisolated public struct BackupSuggestionOutcome: Codable, Sendable {
+    public var id: UUID
+    public var createdAt: Date
+    public var merchantKey: String
+    public var merchantDisplayName: String
+    public var merchantMemoryID: UUID?
+    public var entryID: UUID?
+    public var outcomeRaw: String
+    public var originRaw: String
+    public var transactionKindRaw: String
+    public var sourceRaw: String
+    public var accountID: UUID?
+    public var currencyCode: String
+    public var amountMinor: Int64
+    public var payeeEdited: Bool
+    public var categoryKindRaw: String
+    public var wasSplit: Bool
+    public var suggestedCategoryID: UUID?
+    public var chosenCategoryID: UUID?
+    public var suggestedAccountID: UUID?
+    public var chosenAccountID: UUID?
+    public var splitCategoryIDsJSON: String
+    /// Optional so backups written before review learning choices still decode. Missing
+    /// means the original behaviour's safe default: just this time.
+    public var merchantLearningChoiceRaw: String?
+
+    public init(
+        id: UUID,
+        createdAt: Date,
+        merchantKey: String,
+        merchantDisplayName: String,
+        merchantMemoryID: UUID?,
+        entryID: UUID?,
+        outcomeRaw: String,
+        originRaw: String,
+        transactionKindRaw: String,
+        sourceRaw: String,
+        accountID: UUID?,
+        currencyCode: String,
+        amountMinor: Int64,
+        payeeEdited: Bool,
+        categoryKindRaw: String,
+        wasSplit: Bool,
+        suggestedCategoryID: UUID?,
+        chosenCategoryID: UUID?,
+        suggestedAccountID: UUID?,
+        chosenAccountID: UUID?,
+        splitCategoryIDsJSON: String,
+        merchantLearningChoiceRaw: String? = nil
+    ) {
+        self.id = id
+        self.createdAt = createdAt
+        self.merchantKey = merchantKey
+        self.merchantDisplayName = merchantDisplayName
+        self.merchantMemoryID = merchantMemoryID
+        self.entryID = entryID
+        self.outcomeRaw = outcomeRaw
+        self.originRaw = originRaw
+        self.transactionKindRaw = transactionKindRaw
+        self.sourceRaw = sourceRaw
+        self.accountID = accountID
+        self.currencyCode = currencyCode
+        self.amountMinor = amountMinor
+        self.payeeEdited = payeeEdited
+        self.categoryKindRaw = categoryKindRaw
+        self.wasSplit = wasSplit
+        self.suggestedCategoryID = suggestedCategoryID
+        self.chosenCategoryID = chosenCategoryID
+        self.suggestedAccountID = suggestedAccountID
+        self.chosenAccountID = chosenAccountID
+        self.splitCategoryIDsJSON = splitCategoryIDsJSON
+        self.merchantLearningChoiceRaw = merchantLearningChoiceRaw
+    }
+}
+
+nonisolated public struct BackupNotificationAlert: Codable, Sendable {
+    public var id: UUID
+    public var identityKey: String
+    public var kindRaw: String
+    public var requestIdentifier: String
+    public var stateRaw: String
+    public var scheduledAt: Date
+    public var entryID: UUID?
+    public var envelopeID: UUID?
+
+    public init(
+        id: UUID,
+        identityKey: String,
+        kindRaw: String,
+        requestIdentifier: String,
+        stateRaw: String,
+        scheduledAt: Date,
+        entryID: UUID?,
+        envelopeID: UUID?
+    ) {
+        self.id = id
+        self.identityKey = identityKey
+        self.kindRaw = kindRaw
+        self.requestIdentifier = requestIdentifier
+        self.stateRaw = stateRaw
+        self.scheduledAt = scheduledAt
+        self.entryID = entryID
+        self.envelopeID = envelopeID
     }
 }

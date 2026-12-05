@@ -3,13 +3,16 @@
 //  NavigationFeature
 //
 
+import AppModels
 import AppServices
 import InboxFeature
 import InsightsFeature
+import LedgerFeature
 import Modifiers
 import PlanFeature
 import QuickAddFeature
 import ReconcileFeature
+import SwiftData
 import SwiftUI
 
 public enum AppTab: String, CaseIterable, Hashable {
@@ -26,11 +29,13 @@ public struct ContentView: View {
     @Environment(PrivacyService.self) private var privacyService
     @Environment(NotificationService.self) private var notificationService
     @Environment(WidgetSnapshotService.self) private var widgetSnapshotService
+    @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     @State private var tab: AppTab = .home
     @State private var isAdding = false
     @State private var isShowingReconcile = false
     @State private var isShowingRulesUpdate = false
+    @State private var routedEntry: LedgerEntry?
 
     private let rulesUpdate: SharedRulesUpdate?
 
@@ -70,7 +75,10 @@ public struct ContentView: View {
                 refreshNotifications()
             }
         }
-        .onAppear(perform: applyPendingRoute)
+        .onAppear {
+            applyPendingRoute()
+            refreshNotifications()
+        }
         .onManotiDataChange {
             refreshNotifications()
             refreshWidgetSnapshot()
@@ -94,6 +102,17 @@ public struct ContentView: View {
             NavigationStack {
                 ReconcileView(showsDoneButton: true)
                     .environment(\.manotiAmountsHidden, privacyService.isAmountsHidden)
+            }
+        }
+        .sheet(item: $routedEntry) { entry in
+            NavigationStack {
+                LedgerEntryDetailView(entry: entry)
+                    .environment(\.manotiAmountsHidden, privacyService.isAmountsHidden)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { routedEntry = nil }
+                        }
+                    }
             }
         }
         .onAppear {
@@ -137,19 +156,42 @@ public struct ContentView: View {
         widgetSnapshotService.refresh()
     }
 
-    /// A Siri intent cannot drive SwiftUI directly, so it leaves a route behind and this view consumes it.
+    /// A Siri intent or notification tap cannot drive SwiftUI directly, so it leaves a route
+    /// behind and this view consumes it.
     private func applyPendingRoute() {
-        guard !pendingRoute.isEmpty else {
+        let route = pendingRoute
+        guard !route.isEmpty else {
             return
         }
 
-        if pendingRoute == "inbox" {
+        if route == ManotiNotificationRoute.home {
+            tab = .home
+        } else if route == ManotiNotificationRoute.inbox || route == ManotiNotificationRoute.review {
             tab = .inbox
-        } else if pendingRoute == "reconcile" {
+        } else if route == "reconcile" {
             isShowingReconcile = true
+        } else if route.hasPrefix(ManotiNotificationRoute.entryPrefix) {
+            let value = String(route.dropFirst(ManotiNotificationRoute.entryPrefix.count))
+
+            let entry = UUID(uuidString: value).flatMap(fetchEntry)
+            routedEntry = entry
+
+            if entry == nil {
+                tab = .inbox
+            }
         }
 
         pendingRoute = ""
+    }
+
+    private func fetchEntry(_ entryID: UUID) -> LedgerEntry? {
+        let descriptor = FetchDescriptor<LedgerEntry>(
+            predicate: #Predicate<LedgerEntry> {
+                $0.id == entryID && !$0.isSoftDeleted
+            }
+        )
+
+        return try? modelContext.fetch(descriptor).first
     }
 }
 

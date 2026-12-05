@@ -19,6 +19,7 @@ public struct InboxView: View {
     @State private var unparsed: [UnparsedMessage] = []
     @State private var autoIgnored: [LedgerEntry] = []
     @State private var selected: LedgerEntry?
+    @State private var messageStatus: String?
     @State private var isConfirmingClear = false
     @State private var isConfirmingClearUnparsed = false
 
@@ -41,12 +42,14 @@ public struct InboxView: View {
                                     unparsed.count == 1 ? "1 message" : "\(unparsed.count) messages"
                                 ) {
                                     ForEach(unparsed) { message in
-                                        UnparsedMessageRow(message: message)
-                                            .swipeActions {
-                                                Button("Dismiss", role: .destructive) {
-                                                    dismiss(message)
-                                                }
+                                        UnparsedMessageRow(message: message) {
+                                            retry(message)
+                                        }
+                                        .swipeActions {
+                                            Button("Dismiss", role: .destructive) {
+                                                dismiss(message)
                                             }
+                                        }
                                     }
                                 }
                             } header: {
@@ -189,6 +192,17 @@ public struct InboxView: View {
             .sheet(item: $selected) { entry in
                 InboxDetailView(entry: entry)
             }
+            .alert(
+                "Message retry",
+                isPresented: Binding(
+                    get: { messageStatus != nil },
+                    set: { if !$0 { messageStatus = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(messageStatus ?? "")
+            }
         }
     }
 
@@ -219,6 +233,19 @@ public struct InboxView: View {
         try? inboxService.dismiss(message)
     }
 
+    private func retry(_ message: UnparsedMessage) {
+        do {
+            let outcome = try inboxService.retry(message)
+            messageStatus =
+                outcome.status == .unrecognised
+                ? "Manoti still can't read this message. It remains in the Inbox."
+                : outcome.summary
+            reload()
+        } catch {
+            messageStatus = error.localizedDescription
+        }
+    }
+
     private func clearUnparsed() {
         _ = try? inboxService.deleteAllUnparsed()
         reload()
@@ -235,6 +262,7 @@ public struct InboxView: View {
 
 private struct UnparsedMessageRow: View {
     let message: UnparsedMessage
+    let retry: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
@@ -253,6 +281,15 @@ private struct UnparsedMessageRow: View {
                 Text(subtitle)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+            }
+
+            if !message.rawText.isEmpty {
+                Button(action: retry) {
+                    Label("Retry", systemImage: "arrow.clockwise")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Retry reading message")
             }
         }
     }

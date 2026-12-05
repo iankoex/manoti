@@ -41,6 +41,40 @@ struct TransferServiceTests {
         #expect(transfer.toAccount?.id == mobile.id)
     }
 
+    @Test("Editing a transfer updates both legs and preserves their identity")
+    func updateTransfer() throws {
+        let (accounts, transfers, _) = try makeServices()
+        let bank = try accounts.create(name: "IM Bank", kind: .bank, openingBalanceMinor: 300_000)
+        let mobile = try accounts.create(name: "M-Pesa", kind: .mobileMoney)
+        let cash = try accounts.create(name: "Cash", kind: .cash)
+        let transfer = try transfers.transfer(from: bank, to: mobile, amountOutMinor: 50_000)
+        let outID = try #require(transfer.outTransaction?.id)
+        let inID = try #require(transfer.inTransaction?.id)
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+
+        try transfers.update(
+            transfer,
+            from: bank,
+            to: cash,
+            amountOutMinor: 75_000,
+            amountInMinor: 75_000,
+            feeMinor: 2_900,
+            occurredAt: date,
+            note: "Cash withdrawal"
+        )
+
+        #expect(transfer.outTransaction?.id == outID)
+        #expect(transfer.inTransaction?.id == inID)
+        #expect(transfer.outTransaction?.account?.id == bank.id)
+        #expect(transfer.inTransaction?.account?.id == cash.id)
+        #expect(transfer.outTransaction?.amountMinor == 75_000)
+        #expect(transfer.outTransaction?.feeMinor == 2_900)
+        #expect(transfer.inTransaction?.amountMinor == 75_000)
+        #expect(transfer.inTransaction?.feeMinor == 0)
+        #expect(transfer.occurredAt == date)
+        #expect(transfer.note == "Cash withdrawal")
+    }
+
     @Test("Linking a cross-currency pair records and then removes its rate")
     func linkPairsAndRates() throws {
         let (accounts, transfers, context) = try makeServices()

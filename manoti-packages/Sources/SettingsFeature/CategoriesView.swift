@@ -5,6 +5,7 @@
 
 import AppModels
 import AppServices
+import CategoryFeature
 import Modifiers
 import SwiftUI
 
@@ -34,17 +35,26 @@ struct CategoriesView: View {
         .navigationTitle("Categories")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button {
-                    editorTarget = CategoryEditorTarget(category: nil)
+                Menu {
+                    Button {
+                        editorTarget = CategoryEditorTarget(category: nil)
+                    } label: {
+                        Label("Add category", systemImage: "plus")
+                    }
+                    NavigationLink {
+                        CategoryGroupsView()
+                    } label: {
+                        Label("Edit groups", systemImage: "square.grid.2x2")
+                    }
                 } label: {
-                    Label("Add category", systemImage: "plus")
+                    Label("Manage categories", systemImage: "slider.horizontal.3")
                 }
             }
         }
         .sheet(item: $editorTarget) { target in
             CategoryEditorView(
                 category: target.category,
-                groups: groups,
+                groups: groups.filter { !$0.isArchived || $0.id == target.category?.group?.id },
                 categories: groups.flatMap(\.sortedCategories),
                 displayCurrency: appService.displayCurrency
             )
@@ -68,7 +78,9 @@ struct CategoriesView: View {
     }
 
     private var archivedCategories: [SpendingCategory] {
-        groups.flatMap(\.sortedCategories).filter(\.isArchived)
+        groups.flatMap { group in
+            group.sortedCategories.filter { $0.isArchived || group.isArchived }
+        }
     }
 
     private var hasAnyCategory: Bool {
@@ -114,7 +126,7 @@ struct CategoriesView: View {
                 Button("Unarchive", systemImage: "tray.and.arrow.up") {
                     setArchived(category, false)
                 }
-            } else {
+            } else if category.group?.isArchived != true {
                 Button("Archive", systemImage: "archivebox", role: .destructive) {
                     setArchived(category, true)
                 }

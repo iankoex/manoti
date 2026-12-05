@@ -63,6 +63,45 @@ struct TransferFormStateTests {
         #expect(fixtures.state.receivedText.isEmpty)
     }
 
+    @Test("Editing a linked transfer pre-fills the date of the leg that was opened")
+    func editPrefillsTappedLegDate() throws {
+        let fixtures = try makeFixtures()
+        let bank = try fixtures.accounts.create(name: "Bank", kind: .bank, openingBalanceMinor: 500_000)
+        let mpesa = try fixtures.accounts.create(name: "M-Pesa", kind: .mobileMoney)
+        let inDate = Date(timeIntervalSince1970: 1_790_000_000)
+        let outDate = inDate.addingTimeInterval(9 * 24 * 60 * 60)
+        let transfer = try fixtures.transfers.transfer(
+            from: bank,
+            to: mpesa,
+            amountOutMinor: 200_000,
+            occurredAt: outDate
+        )
+        transfer.outTransaction?.occurredAt = outDate
+        transfer.inTransaction?.occurredAt = inDate
+        transfer.occurredAt = min(inDate, outDate)
+
+        let state = TransferFormState(transfer: transfer, occurredAt: outDate)
+        state.reload(accountService: fixtures.accounts)
+
+        #expect(state.occurredAt == outDate)
+    }
+
+    @Test("Editing pre-fills amounts of 1,000 or more without losing the grouping")
+    func editPrefillLargeAmount() throws {
+        let fixtures = try makeFixtures()
+        let bank = try fixtures.accounts.create(name: "Bank", kind: .bank, openingBalanceMinor: 500_000)
+        let mpesa = try fixtures.accounts.create(name: "M-Pesa", kind: .mobileMoney)
+        let transfer = try fixtures.transfers.transfer(from: bank, to: mpesa, amountOutMinor: 200_000)
+
+        let state = TransferFormState(transfer: transfer)
+        state.reload(accountService: fixtures.accounts)
+
+        #expect(state.amountText == "2000")
+        #expect(state.receivedText == "2000")
+        #expect(MoneyParser.parse(state.amountText, defaultCurrency: bank.currency)?.money.minorUnits == 200_000)
+        #expect(state.canSave)
+    }
+
     @Test("Saving uses the date chosen in the form")
     func saveUsesDate() throws {
         let fixtures = try makeFixtures()

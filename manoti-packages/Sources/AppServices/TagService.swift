@@ -81,7 +81,8 @@ public final class TagService: Loggable {
 
     public func fetchTags(includeClosed: Bool = false) throws -> [Tag] {
         let tags = try context.fetch(FetchDescriptor<Tag>())
-        return tags
+        return
+            tags
             .filter { includeClosed || $0.isOpen }
             .sorted { lhs, rhs in
                 if lhs.status != rhs.status {

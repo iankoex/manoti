@@ -46,7 +46,12 @@ nonisolated public final class IngestService: Loggable {
     }
 
     @discardableResult
-    public func ingest(text: String, sender: String? = nil, receivedAt: Date = Date()) throws -> IngestOutcome {
+    public func ingest(
+        text: String,
+        sender: String? = nil,
+        receivedAt: Date = Date(),
+        allowPartialReceipt: Bool = false
+    ) throws -> IngestOutcome {
         let outcome: ParseOutcome
         do {
             outcome = try parser.parse(text: text, sender: sender, receivedAt: receivedAt)
@@ -61,6 +66,20 @@ nonisolated public final class IngestService: Loggable {
         }
 
         guard case .parsed(let message) = outcome else {
+            if allowPartialReceipt,
+                let sender,
+                let senderAccount = accountService.account(forSender: sender),
+                senderAccount.kind == .bank,
+                let partial = PartialReceiptParser.parse(
+                    text: text,
+                    sender: sender,
+                    receivedAt: receivedAt
+                ),
+                let linked = try ingestPartialReceipt(partial, sender: sender)
+            {
+                return linked
+            }
+
             let stored = try storeUnparsed(
                 text: text,
                 sender: sender,
@@ -233,6 +252,24 @@ nonisolated public final class IngestService: Loggable {
 
         try context.save()
 
+        // Auto-filing is not a user confirmation. Record it so later ranking can exclude it
+        // and so it can be told apart from a reviewed choice. Only expense and income carry a
+        // category line, so transfer legs never produce this outcome.
+        if entry.status == .confirmed,
+            entry.kind == .expense || entry.kind == .income,
+            let autoCategory,
+            suppression == nil
+        {
+            try SuggestionOutcomeService(context: context).record(
+                entry: entry,
+                outcome: .automaticallyFiled,
+                origin: .automatic,
+                suggestedCategory: autoCategory,
+                chosenCategory: autoCategory,
+                chosenAccount: account
+            )
+        }
+
         if message.messageType.isTransferLeg {
             _ = try reconcileTransfer(
                 entry: entry,
@@ -266,6 +303,34 @@ nonisolated public final class IngestService: Loggable {
     }
 
     // MARK: - Correlation
+
+    /// A partial receipt never creates a row. It only fills gaps on the single M-PESA
+    /// expense that matches its amount, currency and message time.
+    private func ingestPartialReceipt(
+        _ message: ParsedMessage,
+        sender: String
+    ) throws -> IngestOutcome? {
+        guard let match = try MovementCorrelator(context: context).match(for: message),
+            case .entry(let existing) = match,
+            !existing.isSoftDeleted,
+            existing.status != .ignored,
+            existing.kind == .expense,
+            existing.account?.kind == .mobileMoney
+        else {
+            return nil
+        }
+
+        try enrich(existing, with: message, sender: sender)
+        try context.save()
+        ManotiNotifications.postDataChanged()
+
+        let label = existing.payee.isEmpty ? message.payee : existing.payee
+        return IngestOutcome(
+            status: .duplicate,
+            entryID: existing.id,
+            summary: "Linked to \(label) using amount and time."
+        )
+    }
 
     /// A receipt for a movement. It never creates a second row when the movement exists.
     private func ingestConfirmation(
@@ -591,16 +656,33 @@ nonisolated public final class IngestService: Loggable {
 
         guard entry.kind == .transferOut,
             entry.transfer == nil,
-            let from = entry.account,
-            !message.accountHint.isEmpty,
-            !message.counterpartReference.isEmpty,
-            let to = accountService.account(forIdentifier: message.accountHint),
-            to.id != from.id,
-            to.kind == .mobileMoney,
-            to.currencyCode == entry.currencyCode
+            let from = entry.account
         else {
             return false
         }
+
+        let to: Account?
+        if message.ruleName == "M-PESA cash withdrawal" {
+            // A withdrawal's till number identifies the agent, not the destination. Route
+            // cash only when there is exactly one active cash account in this currency.
+            let cashAccounts = try accountService.fetchAccounts().filter {
+                $0.kind == .cash && $0.currencyCode == entry.currencyCode
+            }
+            guard cashAccounts.count == 1 else { return false }
+            to = cashAccounts[0]
+        } else {
+            guard !message.accountHint.isEmpty,
+                !message.counterpartReference.isEmpty,
+                let wallet = accountService.account(forIdentifier: message.accountHint),
+                wallet.kind == .mobileMoney,
+                wallet.currencyCode == entry.currencyCode
+            else {
+                return false
+            }
+            to = wallet
+        }
+
+        guard let to, to.id != from.id else { return false }
 
         let inLeg = LedgerEntry(
             kind: .transferIn,

@@ -199,6 +199,15 @@ public struct TagsView: View {
     }
 }
 
+/// Public entry point for creating a tag from outside TagsFeature, such as the Home card.
+public struct TagCreationSheet: View {
+    public init() {}
+
+    public var body: some View {
+        TagEditorView(tag: nil)
+    }
+}
+
 enum TagEditorTarget: Identifiable {
     case create
     case edit(Tag)

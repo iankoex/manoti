@@ -10,6 +10,7 @@ import Observation
 import SwiftData
 
 public enum InboxError: Error, Equatable {
+    case originalMessageNotSaved
     case missingAccount
     case archivedAccount
     case archivedCategory
@@ -21,6 +22,8 @@ public enum InboxError: Error, Equatable {
 extension InboxError: LocalizedError {
     public var errorDescription: String? {
         switch self {
+            case .originalMessageNotSaved:
+                return "Manoti no longer has the original message text to retry."
             case .missingAccount:
                 return "Choose an account for this entry."
             case .archivedAccount:
@@ -41,10 +44,12 @@ extension InboxError: LocalizedError {
 public final class InboxService: Loggable {
     private let context: ModelContext
     private let categoriser: CategoriserService
+    private let outcomes: SuggestionOutcomeService
 
     public init(context: ModelContext) {
         self.context = context
         self.categoriser = CategoriserService(context: context)
+        self.outcomes = SuggestionOutcomeService(context: context)
     }
 
     public func pending() throws -> [LedgerEntry] {
@@ -73,6 +78,36 @@ public final class InboxService: Loggable {
         message.isDismissed = true
         try context.save()
         ManotiNotifications.postDataChanged()
+    }
+
+    /// Tries a stored message again using the current parser rules. A message that parses
+    /// successfully is removed from the unreadable list; it is then either recorded or
+    /// absorbed into the matching ledger entry by `IngestService`.
+    @discardableResult
+    public func retry(_ message: UnparsedMessage) throws -> IngestOutcome {
+        guard !message.rawText.isEmpty else {
+            throw InboxError.originalMessageNotSaved
+        }
+
+        if message.dedupeHash.isEmpty {
+            message.dedupeHash = IngestService.dedupeHash(
+                sender: message.sender.isEmpty ? nil : message.sender,
+                text: message.rawText
+            )
+        }
+
+        let outcome = try IngestService(context: context).ingest(
+            text: message.rawText,
+            sender: message.sender.isEmpty ? nil : message.sender,
+            receivedAt: message.receivedAt,
+            allowPartialReceipt: true
+        )
+        if outcome.status != .unrecognised {
+            context.delete(message)
+        }
+        try context.save()
+        ManotiNotifications.postDataChanged()
+        return outcome
     }
 
     /// Deletes every unreadable message, including ones dismissed earlier. Dismissing only
@@ -122,8 +157,13 @@ public final class InboxService: Loggable {
         return memories.first(where: { $0.merchantKey == key })?.autoApply ?? false
     }
 
-    public func setAutoApply(_ enabled: Bool, for payee: String) throws {
-        try categoriser.setAutoApply(enabled, for: payee)
+    public func setAutoApply(
+        _ enabled: Bool,
+        for payee: String,
+        category: SpendingCategory? = nil,
+        account: Account? = nil
+    ) throws {
+        try categoriser.setAutoApply(enabled, for: payee, category: category, account: account)
     }
 
     public func suggestions(for entry: LedgerEntry) throws -> [CategorySuggestion] {
@@ -160,10 +200,19 @@ public final class InboxService: Loggable {
         try CategoriserService(context: context).splitTemplate(for: entry.payee)
     }
 
+    /// Confirms a reviewed entry and records what happened to the suggestion.
+    ///
+    /// `suggestedCategory` and `suggestedAccount` are the values the review screen offered
+    /// before the user edited anything. They let an acceptance be told apart from a correction
+    /// without treating the final value as a suggestion when there was none.
     public func confirm(
         _ entry: LedgerEntry,
         account: Account?,
-        category: SpendingCategory?
+        category: SpendingCategory?,
+        suggestedCategory: SpendingCategory? = nil,
+        suggestedAccount: Account? = nil,
+        merchantLearning: MerchantLearningChoice = .justThisTime,
+        aliasMerchantKey: String? = nil
     ) throws {
         guard !entry.isSoftDeleted else {
             throw InboxError.deletedEntry
@@ -189,6 +238,11 @@ public final class InboxService: Loggable {
             throw InboxError.archivedCategory
         }
 
+        // Read the shape before changing the entry. A split was already written by the form's
+        // save, so it stays split; a single line takes the chosen category here.
+        let wasSplit = entry.orderedLines.count > 1
+        let splitCategoryIDs = entry.orderedLines.compactMap { $0.category?.id }
+
         do {
             entry.account = account
             entry.status = .confirmed
@@ -205,16 +259,108 @@ public final class InboxService: Loggable {
                 entry.lines = [line]
             }
 
-            // Merchant learning happens in `LedgerService.update`, which the review form
-            // calls with the edited fields before this confirmation. Learning here would
-            // count the same filing twice.
+            // An alias is only written when the person explicitly confirms "Same merchant
+            // as X?". It must land before learning so a remember choice updates that memory.
+            if let aliasMerchantKey {
+                try categoriser.confirmAlias(payee: entry.payee, merchantKey: aliasMerchantKey)
+            }
+
+            // Review learning is opt-in. The form saves with learning disabled and this is
+            // the single place that teaches, so "just this time" cannot update memory.
+            if merchantLearning.teachesMerchantMemory {
+                try teachMerchantMemory(
+                    for: entry,
+                    account: account,
+                    category: category,
+                    wasSplit: wasSplit
+                )
+            }
+
             try context.save()
+
+            try outcomes.record(
+                entry: entry,
+                outcome: outcomeKind(
+                    for: category,
+                    suggestedCategory: suggestedCategory,
+                    account: account,
+                    suggestedAccount: suggestedAccount,
+                    wasSplit: wasSplit
+                ),
+                origin: .explicit,
+                suggestedCategory: suggestedCategory,
+                chosenCategory: category,
+                suggestedAccount: suggestedAccount,
+                chosenAccount: account,
+                wasSplit: wasSplit,
+                splitCategoryIDs: splitCategoryIDs,
+                merchantLearning: merchantLearning
+            )
         } catch {
             context.rollback()
             throw error
         }
 
         ManotiNotifications.postDataChanged()
+    }
+
+    /// Teaches the merchant memory for a review where the person chose "Remember this for
+    /// this merchant". Accepted-unchanged suggestions learn too, because the choice is
+    /// explicit rather than inferred from whether the category changed.
+    private func teachMerchantMemory(
+        for entry: LedgerEntry,
+        account: Account?,
+        category: SpendingCategory?,
+        wasSplit: Bool
+    ) throws {
+        guard !entry.payee.isEmpty else {
+            return
+        }
+
+        if wasSplit {
+            let lines = entry.orderedLines.map {
+                LedgerLineInput(amountMinor: $0.amountMinor, category: $0.category)
+            }
+
+            guard let template = SplitTemplate.from(lines: lines) else {
+                return
+            }
+
+            try categoriser.recordSplitLearning(
+                payee: entry.payee,
+                template: template,
+                account: account
+            )
+        } else if let category {
+            try categoriser.recordLearning(
+                payee: entry.payee,
+                category: category,
+                account: account
+            )
+        }
+    }
+
+    private func outcomeKind(
+        for category: SpendingCategory?,
+        suggestedCategory: SpendingCategory?,
+        account: Account?,
+        suggestedAccount: Account?,
+        wasSplit: Bool
+    ) -> SuggestionOutcomeKind {
+        if wasSplit {
+            return .split
+        }
+
+        guard let category else {
+            return .noCategory
+        }
+
+        // A correction to either half of the suggestion is still a correction. When no
+        // account or category was offered, there is nothing to have accepted or changed.
+        let categoryChanged = suggestedCategory.map { $0.id != category.id } ?? false
+        let accountChanged = suggestedAccount.map { $0.id != account?.id } ?? false
+
+        return categoryChanged || accountChanged ? .corrected : .accepted
     }
 
     public func ignore(_ entry: LedgerEntry, reason: IngestMemoryReason = .notATransaction) throws {
@@ -236,6 +382,15 @@ public final class InboxService: Loggable {
         }
 
         try context.save()
+
+        // An ignore is an explicit choice, but it is not a category or account confirmation.
+        try outcomes.record(
+            entry: entry,
+            outcome: .ignored,
+            origin: .explicit,
+            chosenAccount: entry.account
+        )
+
         ManotiNotifications.postDataChanged()
     }
 
@@ -262,6 +417,12 @@ public final class InboxService: Loggable {
             where memory.fingerprint == fingerprint && memory.reason == .notATransaction {
                 context.delete(memory)
             }
+        }
+
+        // Undo also reverses the audit row written when the entry was ignored.
+        let ignoredOutcomes = try context.fetch(FetchDescriptor<SuggestionOutcome>())
+        for outcome in ignoredOutcomes where outcome.entryID == entry.id && outcome.outcome == .ignored {
+            context.delete(outcome)
         }
 
         try context.save()
@@ -341,6 +502,29 @@ public final class InboxService: Loggable {
         context.delete(memory)
         try context.save()
         ManotiNotifications.postDataChanged()
+    }
+
+    // MARK: - Suggestion outcomes
+
+    /// Everything recorded about suggestions, newest first.
+    public func suggestionOutcomes(limit: Int? = nil) throws -> [SuggestionOutcome] {
+        try outcomes.outcomes(limit: limit)
+    }
+
+    /// Removes one audit row without changing the entry or merchant memory.
+    public func deleteSuggestionOutcome(_ outcome: SuggestionOutcome) throws {
+        try outcomes.remove(outcome)
+    }
+
+    @discardableResult
+    public func deleteAllSuggestionOutcomes() throws -> Int {
+        try outcomes.deleteAll()
+    }
+
+    /// Removes a merchant's remembered category, account, aliases and outcome audit.
+    @discardableResult
+    public func forgetMerchantLearning(for payee: String) throws -> Int {
+        try outcomes.forgetMerchant(payee: payee)
     }
 
     private func recordMemory(for entry: LedgerEntry, reason: IngestMemoryReason) throws {

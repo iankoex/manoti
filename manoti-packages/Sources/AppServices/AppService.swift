@@ -14,6 +14,11 @@ public enum SettingsError: Error, Equatable {
     case invalidWeekStart
     case invalidRate
     case invalidThreshold
+    case invalidReminderTime
+    case invalidWeekdays
+    case invalidDailyCap
+    case invalidTransactionDailyCap
+    case invalidQuietHours
 }
 
 /// Cross-cutting app state: settings and the display currency.
@@ -53,33 +58,102 @@ nonisolated public final class AppService: Loggable {
     }
 
     /// The master switch for all local notifications.
+    ///
+    /// This fallback must match `AppSettings`'s default. A missing settings row means a fresh
+    /// install, where notifications are opt-in.
     public var notificationsEnabled: Bool {
-        settings?.notificationsEnabled ?? true
+        settings?.notificationsEnabled ?? false
     }
 
     public var dailyReminderEnabled: Bool {
-        settings?.dailyReminderEnabled ?? true
+        settings?.dailyReminderEnabled ?? false
     }
 
     public var inboxReminderEnabled: Bool {
-        settings?.inboxReminderEnabled ?? true
+        settings?.inboxReminderEnabled ?? false
     }
 
     public var weeklySummaryEnabled: Bool {
-        settings?.weeklySummaryEnabled ?? true
+        settings?.weeklySummaryEnabled ?? false
     }
 
     public var budgetAlertsEnabled: Bool {
-        settings?.budgetAlertsEnabled ?? true
+        settings?.budgetAlertsEnabled ?? false
     }
 
     public var largeTransactionAlertsEnabled: Bool {
-        settings?.largeTransactionAlertsEnabled ?? true
+        settings?.largeTransactionAlertsEnabled ?? false
+    }
+
+    /// Compatibility view of the old every-transaction flag. Behaviour now comes from
+    /// `transactionAlertDeliveryMode`; this remains only for callers that still ask the
+    /// legacy question.
+    @available(*, deprecated, message: "Use transactionAlertDeliveryMode instead.")
+    public var everyTransactionAlertsEnabled: Bool {
+        transactionAlertDeliveryMode == .individual
+    }
+
+    /// Explicit opt-in, off for new and existing installs.
+    public var transactionReviewAlertsEnabled: Bool {
+        settings?.transactionReviewAlertsEnabled ?? false
+    }
+
+    /// Off by default. Individual and digest delivery are explicit choices.
+    public var transactionAlertDeliveryMode: TransactionAlertDeliveryMode {
+        settings?.transactionAlertDeliveryMode ?? .off
+    }
+
+    public var transactionAlertDailyCap: Int {
+        settings?.transactionAlertDailyCapClamped ?? TransactionAlertDeliveryMode.defaultDailyCap
+    }
+
+    /// The configured privacy level, before Privacy Mode's forced-private override.
+    public var notificationPrivacyLevel: NotificationPrivacyLevel {
+        settings?.notificationPrivacyLevel ?? .private
+    }
+
+    /// The level notification text will actually use.
+    public var effectiveNotificationPrivacyLevel: NotificationPrivacyLevel {
+        privacyModeEnabled ? .private : notificationPrivacyLevel
     }
 
     /// Zero turns large-transaction alerts off even when the flag is on.
     public var largeTransactionThresholdMinor: Int64 {
         settings?.largeTransactionThresholdMinor ?? 0
+    }
+
+    /// Selected routine check times in minutes after local midnight.
+    public var reminderTimesMinutes: [Int] {
+        settings?.reminderTimesMinutes ?? NotificationSchedule.defaultReminderTimes
+    }
+
+    public var activeWeekdaysMask: Int {
+        settings?.activeWeekdaysMask ?? NotificationWeekdays.everyDay.rawValue
+    }
+
+    public var activeWeekdays: NotificationWeekdays {
+        NotificationWeekdays(rawValue: activeWeekdaysMask)
+    }
+
+    public var routineReminderDailyCap: Int {
+        settings?.routineReminderDailyCapClamped ?? 1
+    }
+
+    public var quietHoursEnabled: Bool {
+        settings?.quietHoursEnabled ?? false
+    }
+
+    public var quietHoursStartMinutes: Int {
+        settings?.quietHoursStartMinutes ?? NotificationSchedule.defaultQuietHoursStartMinutes
+    }
+
+    public var quietHoursEndMinutes: Int {
+        settings?.quietHoursEndMinutes ?? NotificationSchedule.defaultQuietHoursEndMinutes
+    }
+
+    /// Device-local boundary between history and newly captured transactions.
+    public var notificationBaselineAt: Date? {
+        settings?.notificationBaselineAt
     }
 
     public var lastNotificationScanAt: Date? {
@@ -97,6 +171,15 @@ nonisolated public final class AppService: Loggable {
 
         do {
             settings = try context.fetch(descriptor).first
+
+            if let settings {
+                var changed = settings.migrateRoutineScheduleIfNeeded()
+                changed = settings.migrateTransactionDeliveryIfNeeded() || changed
+
+                if changed {
+                    try context.save()
+                }
+            }
         } catch {
             startupError = error.localizedDescription
             log("Failed to load settings: \(error.localizedDescription)", level: .error)
@@ -185,6 +268,86 @@ nonisolated public final class AppService: Loggable {
 
     public func setLargeTransactionAlertsEnabled(_ enabled: Bool) throws {
         try updateNotificationPreferences { $0.largeTransactionAlertsEnabled = enabled }
+    }
+
+    @available(*, deprecated, message: "Use setTransactionAlertDeliveryMode instead.")
+    public func setEveryTransactionAlertsEnabled(_ enabled: Bool) throws {
+        try setTransactionAlertDeliveryMode(enabled ? .individual : .off)
+    }
+
+    public func setTransactionReviewAlertsEnabled(_ enabled: Bool) throws {
+        try updateNotificationPreferences { $0.transactionReviewAlertsEnabled = enabled }
+    }
+
+    /// Changes ordinary transaction delivery. The legacy flag is mirrored only so backups
+    /// written by an older build still describe a sensible choice.
+    public func setTransactionAlertDeliveryMode(_ mode: TransactionAlertDeliveryMode) throws {
+        try updateNotificationPreferences { settings in
+            settings.transactionAlertDeliveryMode = mode
+            settings.transactionDeliveryMigrated = true
+            settings.everyTransactionAlertsEnabled = mode == .individual
+        }
+    }
+
+    public func setTransactionAlertDailyCap(_ cap: Int) throws {
+        guard TransactionAlertDeliveryMode.dailyCapRange.contains(cap) else {
+            throw SettingsError.invalidTransactionDailyCap
+        }
+
+        try updateNotificationPreferences { $0.transactionAlertDailyCap = cap }
+    }
+
+    public func setNotificationPrivacyLevel(_ level: NotificationPrivacyLevel) throws {
+        try updateNotificationPreferences { $0.notificationPrivacyLevel = level }
+    }
+
+    /// Replaces the selected routine check times. Invalid minute values are rejected rather
+    /// than silently dropped, so a UI bug cannot erase a schedule.
+    public func setReminderTimesMinutes(_ times: [Int]) throws {
+        guard times.allSatisfy(NotificationSchedule.isValidMinute) else {
+            throw SettingsError.invalidReminderTime
+        }
+
+        try updateNotificationPreferences { settings in
+            settings.reminderTimesMinutes = times
+            settings.routineScheduleMigrated = true
+        }
+    }
+
+    public func setActiveWeekdaysMask(_ mask: Int) throws {
+        guard (0...NotificationWeekdays.allBits).contains(mask) else {
+            throw SettingsError.invalidWeekdays
+        }
+
+        try updateNotificationPreferences { settings in
+            settings.activeWeekdaysMask = mask
+            settings.routineScheduleMigrated = true
+        }
+    }
+
+    public func setRoutineReminderDailyCap(_ cap: Int) throws {
+        guard (1...3).contains(cap) else {
+            throw SettingsError.invalidDailyCap
+        }
+
+        try updateNotificationPreferences { $0.routineReminderDailyCap = cap }
+    }
+
+    public func setQuietHoursEnabled(_ enabled: Bool) throws {
+        try updateNotificationPreferences { $0.quietHoursEnabled = enabled }
+    }
+
+    public func setQuietHours(startMinutes: Int, endMinutes: Int) throws {
+        guard NotificationSchedule.isValidMinute(startMinutes),
+            NotificationSchedule.isValidMinute(endMinutes)
+        else {
+            throw SettingsError.invalidQuietHours
+        }
+
+        try updateNotificationPreferences { settings in
+            settings.quietHoursStartMinutes = startMinutes
+            settings.quietHoursEndMinutes = endMinutes
+        }
     }
 
     /// The threshold shares the display currency's minor units. Zero disables the alert.

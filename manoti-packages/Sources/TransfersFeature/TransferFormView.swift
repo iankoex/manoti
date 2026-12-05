@@ -4,22 +4,33 @@
 //
 
 import AppModels
+import EntryFormFeature
 import Modifiers
 import SwiftUI
 
 private enum TransferField: Hashable {
-    case amount
-    case fee
-    case received
     case note
 }
 
+private enum TransferAmountTarget: Hashable {
+    case amount
+    case fee
+    case received
+}
+
 /// Transfer form laid out like the expense and income forms: amount first, account chips,
-/// then an optional details section. The system numeric keyboard edits the field in focus.
+/// then an optional details section. The shared calculator keypad edits the amount fields.
 public struct TransferFormView: View {
     @Bindable private var state: TransferFormState
     @Environment(\.manotiAmountsHidden) private var amountsHidden
     @FocusState private var focusedField: TransferField?
+
+    @State private var activeAmount: TransferAmountTarget?
+    @State private var calculator = AmountCalculator(
+        text: "",
+        currency: CurrencyCatalog.defaultCurrency
+    )
+    @State private var calculatorInitialText = ""
 
     public init(state: TransferFormState) {
         _state = Bindable(state)
@@ -50,19 +61,55 @@ public struct TransferFormView: View {
             .padding(.bottom, 24)
         }
         .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let target = activeAmount {
+                CalculatorKeypad(
+                    title: amountTitle(for: target),
+                    calculator: $calculator,
+                    onCancel: cancelAmountEntry,
+                    onConfirm: commitAmountEntry
+                )
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
         .task {
-            focusedField = .amount
+            beginAmountEntry(.amount)
         }
         .onChange(of: state.fromID) { _, _ in
             if state.toID == state.fromID {
                 state.toID = state.availableTargets.first?.id
             }
-        }
-        .onChange(of: state.requiresConvertedAmount) { _, needsAmount in
-            if !needsAmount, focusedField == .received {
-                focusedField = .amount
+
+            if let active = activeAmount, active != .received {
+                activeAmount = nil
+                beginAmountEntry(active)
             }
         }
+        .onChange(of: state.toID) { _, _ in
+            if activeAmount == .received {
+                activeAmount = nil
+                beginAmountEntry(.received)
+            }
+        }
+        .onChange(of: state.requiresConvertedAmount) { _, needsAmount in
+            if !needsAmount, activeAmount == .received {
+                activeAmount = nil
+                beginAmountEntry(.amount)
+            }
+        }
+        .onChange(of: calculator.formText) { _, _ in
+            guard let target = activeAmount, calculator.errorMessage == nil else {
+                return
+            }
+
+            setAmountText(calculator.formText, for: target)
+        }
+        .onChange(of: focusedField) { _, field in
+            if field != nil, activeAmount != nil {
+                finishActiveAmount(commit: true)
+            }
+        }
+        .animation(.snappy(duration: 0.25), value: activeAmount)
     }
 
     private var amountDisplay: some View {
@@ -72,89 +119,170 @@ public struct TransferFormView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
 
-                TextField("0", text: amountBinding)
-                    .font(.system(size: 52, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .minimumScaleFactor(0.5)
-                    .lineLimit(1)
-                    .decimalKeyboard()
-                    .focused($focusedField, equals: .amount)
-                    .accessibilityLabel("Amount")
+                Button {
+                    beginAmountEntry(.amount)
+                } label: {
+                    Text(amountText(state.amountText))
+                        .font(.system(size: 52, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .minimumScaleFactor(0.5)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+                        .overlay(alignment: .bottom) {
+                            if activeAmount == .amount {
+                                Rectangle()
+                                    .frame(height: 2)
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Amount")
+                .accessibilityValue(amountText(state.amountText))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
             VStack(alignment: .trailing, spacing: 8) {
-                compactField("Fee", text: feeBinding, field: .fee)
+                compactAmountButton(title: "Fee", text: state.feeText, target: .fee)
 
                 if state.requiresConvertedAmount {
-                    compactField("Received", text: receivedBinding, field: .received)
+                    compactAmountButton(title: "Received", text: state.receivedText, target: .received)
                 }
             }
         }
+        .id("amount-anchor")
     }
 
-    private func compactField(
-        _ title: String,
-        text: Binding<String>,
-        field: TransferField
+    private func compactAmountButton(
+        title: String,
+        text: String,
+        target: TransferAmountTarget
     ) -> some View {
-        HStack(spacing: 4) {
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+        let isActive = activeAmount == target
+        let value = amountText(text)
 
-            TextField("0", text: text)
-                .font(.caption.weight(.semibold))
-                .monospacedDigit()
-                .multilineTextAlignment(.trailing)
-                .frame(width: 64, height: 22, alignment: .trailing)
-                .padding(.trailing, 2)
-                .decimalKeyboard()
-                .focused($focusedField, equals: field)
-                .accessibilityLabel(title)
+        return Button {
+            beginAmountEntry(target)
+        } label: {
+            HStack(spacing: 5) {
+                Text(title)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+
+                Text(value)
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .foregroundStyle(isActive ? .primary : .secondary)
+                    .frame(minWidth: 34, alignment: .trailing)
+            }
+            .padding(.horizontal, 9)
+            .frame(minHeight: 36)
+            .background(
+                isActive ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.10),
+                in: .capsule
+            )
+            .overlay {
+                Capsule()
+                    .strokeBorder(isActive ? Color.accentColor : .clear, lineWidth: 1.5)
+            }
+            .contentShape(.rect)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(.quaternary.opacity(0.35), in: .capsule)
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title), \(value)")
     }
 
-    private var amountBinding: Binding<String> {
-        Binding(
-            get: { state.amountText },
-            set: {
-                state.amountText = AmountEntry.sanitisedText(
-                    $0,
-                    exponent: state.fromAccount?.currency.exponent
-                        ?? CurrencyCatalog.defaultCurrency.exponent
-                )
-            }
-        )
+    private func amountText(_ text: String) -> String {
+        text.isEmpty ? "0" : AmountEntry.groupedText(text)
     }
 
-    private var feeBinding: Binding<String> {
-        Binding(
-            get: { state.feeText },
-            set: {
-                state.feeText = AmountEntry.sanitisedText(
-                    $0,
-                    exponent: state.fromAccount?.currency.exponent
-                        ?? CurrencyCatalog.defaultCurrency.exponent
-                )
-            }
-        )
+    private func amountText(for target: TransferAmountTarget) -> String {
+        switch target {
+            case .amount:
+                return state.amountText
+            case .fee:
+                return state.feeText
+            case .received:
+                return state.receivedText
+        }
     }
 
-    private var receivedBinding: Binding<String> {
-        Binding(
-            get: { state.receivedText },
-            set: {
-                state.receivedText = AmountEntry.sanitisedText(
-                    $0,
-                    exponent: state.toAccount?.currency.exponent
-                        ?? CurrencyCatalog.defaultCurrency.exponent
-                )
-            }
+    private func amountCurrency(for target: TransferAmountTarget) -> Currency {
+        switch target {
+            case .amount, .fee:
+                return state.fromAccount?.currency ?? CurrencyCatalog.defaultCurrency
+            case .received:
+                return state.toAccount?.currency ?? CurrencyCatalog.defaultCurrency
+        }
+    }
+
+    private func amountTitle(for target: TransferAmountTarget) -> String {
+        switch target {
+            case .amount:
+                return "Amount"
+            case .fee:
+                return "Fee"
+            case .received:
+                return "Received"
+        }
+    }
+
+    private func setAmountText(_ text: String, for target: TransferAmountTarget) {
+        let sanitised = AmountEntry.sanitisedText(
+            text,
+            exponent: amountCurrency(for: target).exponent
         )
+
+        switch target {
+            case .amount:
+                state.amountText = sanitised
+            case .fee:
+                state.feeText = sanitised
+            case .received:
+                state.receivedText = sanitised
+        }
+    }
+
+    private func beginAmountEntry(_ target: TransferAmountTarget) {
+        guard activeAmount != target else {
+            return
+        }
+
+        finishActiveAmount(commit: true)
+        focusedField = nil
+
+        let text = amountText(for: target)
+        calculatorInitialText = text
+        calculator = AmountCalculator(
+            text: text,
+            currency: amountCurrency(for: target)
+        )
+        activeAmount = target
+    }
+
+    private func finishActiveAmount(commit: Bool) {
+        guard let target = activeAmount else {
+            return
+        }
+
+        if commit {
+            if let text = calculator.finish() {
+                setAmountText(text, for: target)
+            }
+        } else {
+            setAmountText(calculatorInitialText, for: target)
+        }
+
+        activeAmount = nil
+    }
+
+    private func commitAmountEntry() {
+        finishActiveAmount(commit: true)
+    }
+
+    private func cancelAmountEntry() {
+        finishActiveAmount(commit: false)
     }
 
     private func accountPicker(
@@ -188,17 +316,47 @@ public struct TransferFormView: View {
     }
 
     private var detailsSection: some View {
-        DisclosureGroup("Date and note", isExpanded: $state.showsDetails) {
-            VStack(alignment: .leading, spacing: 12) {
-                DatePicker("Date", selection: $state.occurredAt)
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Details")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
 
-                TextField("Note", text: $state.note, axis: .vertical)
-                    .lineLimit(1...3)
-                    .focused($focusedField, equals: .note)
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Date")
+                        .font(.subheadline)
+
+                    Spacer(minLength: 12)
+
+                    DatePicker(
+                        "",
+                        selection: $state.occurredAt,
+                        displayedComponents: [.date, .hourAndMinute]
+                    )
+                    .labelsHidden()
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 46)
+
+                Divider()
+                    .padding(.leading, 14)
+
+                HStack(alignment: .top) {
+                    Text("Note")
+                        .font(.subheadline)
+
+                    Spacer(minLength: 12)
+
+                    TextField("Optional", text: $state.note, axis: .vertical)
+                        .lineLimit(1...3)
+                        .multilineTextAlignment(.trailing)
+                        .focused($focusedField, equals: .note)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
             }
-            .padding(.top, 8)
+            .background(.quaternary.opacity(0.25), in: .rect(cornerRadius: 14))
         }
-        .font(.subheadline)
     }
 
     private func balancePreview(_ rows: [(name: String, balance: Money)]) -> some View {

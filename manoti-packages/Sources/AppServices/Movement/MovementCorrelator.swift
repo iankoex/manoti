@@ -9,10 +9,10 @@ import SwiftData
 
 /// Finds the entry a message belongs to.
 ///
-/// Lookup is by reference only (`externalRef`, `counterpartRef`, `confirmationRef`); the
-/// entry must then pass the amount, direction and time rules. A message with no reference
-/// never matches, so a manual entry is never hijacked by a look-alike.
+/// Reference matches are preferred. A merchant receipt without a usable reference may use a
+/// narrow amount-and-time match, but only when exactly one candidate is found.
 nonisolated struct MovementCorrelator {
+    static let confirmationTimeWindow: TimeInterval = 10 * 60
     enum Match {
         /// The same movement. Either a duplicate delivery or a receipt waiting for its
         /// transaction.
@@ -30,7 +30,7 @@ nonisolated struct MovementCorrelator {
     func match(for message: ParsedMessage) throws -> Match? {
         let refs = MovementRules.references(for: message)
         guard !refs.isEmpty else {
-            return nil
+            return try confirmationByAmountAndTime(message)
         }
 
         let candidates = try entries(for: refs)
@@ -48,11 +48,13 @@ nonisolated struct MovementCorrelator {
                 return false
             }
 
-            return MovementRules.isWithinWindow(message.occurredAt, entry.occurredAt)
+            // A reference is unique. Do not let time reject a delayed message: a bank
+            // alert collected hours or days later must still find its M-PESA receipt.
+            return true
         }
 
         guard !matching.isEmpty else {
-            return nil
+            return try confirmationByAmountAndTime(message)
         }
 
         let primary = MovementRules.normaliseReference(message.reference)
@@ -91,6 +93,52 @@ nonisolated struct MovementCorrelator {
         }
 
         return .entry(best)
+    }
+
+    /// A receipt with no shared reference may enrich an M-PESA expense only when amount,
+    /// currency and message timestamp agree and there is exactly one plausible row.
+    private func confirmationByAmountAndTime(_ message: ParsedMessage) throws -> Match? {
+        guard message.role == .confirmation,
+            message.dateFromMessage,
+            message.amountMinor > 0,
+            !message.payee.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            return nil
+        }
+
+        let start = message.occurredAt.addingTimeInterval(-Self.confirmationTimeWindow)
+        let end = message.occurredAt.addingTimeInterval(Self.confirmationTimeWindow)
+        let expenseRaw = LedgerEntryKind.expense.rawValue
+        let currencyCode = message.currencyCode
+        let descriptor = FetchDescriptor<LedgerEntry>(
+            predicate: #Predicate<LedgerEntry> {
+                $0.occurredAt >= start && $0.occurredAt <= end
+                    && $0.kindRaw == expenseRaw && $0.currencyCode == currencyCode
+                    && !$0.isSoftDeleted && $0.statusRaw != "ignored"
+            }
+        )
+        let candidates = try context.fetch(descriptor).filter { entry in
+            guard !entry.isSoftDeleted,
+                entry.status != .ignored,
+                entry.kind == .expense,
+                entry.account?.kind == .mobileMoney,
+                MovementRules.amountsAgree(
+                    minor: message.amountMinor,
+                    feeMinor: 0,
+                    otherMinor: entry.amountMinor,
+                    otherFeeMinor: 0
+                )
+            else {
+                return false
+            }
+
+            return true
+        }
+
+        guard candidates.count == 1, let candidate = candidates.first else {
+            return nil
+        }
+        return .entry(candidate)
     }
 
     /// Entries whose stored reference equals any reference the message names.

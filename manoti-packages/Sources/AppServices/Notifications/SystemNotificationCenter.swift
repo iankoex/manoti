@@ -23,8 +23,42 @@ nonisolated public struct SystemNotificationCenter: UserNotificationCentering {
         (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
     }
 
-    public func authorizationStatus() async -> UNAuthorizationStatus {
-        await center.notificationSettings().authorizationStatus
+    public func authorizationState() async -> NotificationAuthorizationState {
+        let settings = await center.notificationSettings()
+
+        let status: NotificationAuthorizationState.Status =
+            switch settings.authorizationStatus {
+                case .notDetermined: .notDetermined
+                case .denied: .denied
+                case .authorized: .authorized
+                case .provisional: .provisional
+                #if os(iOS)
+                    case .ephemeral: .ephemeral
+                #endif
+                @unknown default: .notDetermined
+            }
+
+        #if os(iOS)
+        let previews: NotificationAuthorizationState.PreviewSetting =
+            switch settings.showPreviewsSetting {
+                case .always: .always
+                case .whenAuthenticated: .whenAuthenticated
+                case .never: .never
+                @unknown default: .notSupported
+            }
+        #else
+        let previews: NotificationAuthorizationState.PreviewSetting = .notSupported
+        #endif
+
+        return NotificationAuthorizationState(
+            status: status,
+            alertsEnabled: settings.alertSetting == .enabled,
+            soundsEnabled: settings.soundSetting == .enabled,
+            badgesEnabled: settings.badgeSetting == .enabled,
+            notificationCenterEnabled: settings.notificationCenterSetting == .enabled,
+            lockScreenEnabled: settings.lockScreenSetting == .enabled,
+            previews: previews
+        )
     }
 
     public func add(_ request: UNNotificationRequest) async throws {
@@ -49,6 +83,18 @@ nonisolated public struct SystemNotificationCenter: UserNotificationCentering {
             center.removePendingNotificationRequests(withIdentifiers: identifiers)
         } else {
             center.removeAllPendingNotificationRequests()
+        }
+    }
+
+    public func deliveredIdentifiers() async -> [String] {
+        await center.deliveredNotifications().map(\.request.identifier)
+    }
+
+    public func removeDelivered(identifiers: [String]?) {
+        if let identifiers {
+            center.removeDeliveredNotifications(withIdentifiers: identifiers)
+        } else {
+            center.removeAllDeliveredNotifications()
         }
     }
 }

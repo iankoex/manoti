@@ -138,6 +138,8 @@ public final class ExportService: Loggable {
         try context.delete(model: MerchantAlias.self)
         try context.delete(model: MerchantMemory.self)
         try context.delete(model: IngestMemory.self)
+        try context.delete(model: SuggestionOutcome.self)
+        try context.delete(model: NotificationAlertRecord.self)
         try context.delete(model: SmartRule.self)
         try context.delete(model: ParseRule.self)
         try context.delete(model: ParseRuleSet.self)
@@ -326,6 +328,7 @@ public final class ExportService: Loggable {
         let merchantMemories = try context.fetch(FetchDescriptor<MerchantMemory>())
         let merchantAliases = try context.fetch(FetchDescriptor<MerchantAlias>())
         let ingestMemories = try context.fetch(FetchDescriptor<IngestMemory>())
+        let suggestionOutcomes = try context.fetch(FetchDescriptor<SuggestionOutcome>())
         let smartRules = try context.fetch(FetchDescriptor<SmartRule>())
         let ruleSets = try context.fetch(FetchDescriptor<ParseRuleSet>())
         let parseRules = try context.fetch(FetchDescriptor<ParseRule>())
@@ -341,6 +344,7 @@ public final class ExportService: Loggable {
         let contributions = try context.fetch(FetchDescriptor<SinkingFundContribution>())
         let goals = try context.fetch(FetchDescriptor<Goal>())
         let alerts = try context.fetch(FetchDescriptor<BudgetAlert>())
+        let notificationAlerts = try context.fetch(FetchDescriptor<NotificationAlertRecord>())
         let tags = try context.fetch(FetchDescriptor<Tag>())
         let lines = try context.fetch(FetchDescriptor<LedgerEntryLine>())
 
@@ -356,6 +360,7 @@ public final class ExportService: Loggable {
             merchantMemories: sortedByID(merchantMemories, id: \.id).map(backup),
             merchantAliases: sortedByID(merchantAliases, id: \.id).map(backup),
             ingestMemories: sortedByID(ingestMemories, id: \.id).map(backup),
+            suggestionOutcomes: sortedByID(suggestionOutcomes, id: \.id).map(backup),
             smartRules: sortedByID(smartRules, id: \.id).map(backup),
             parseRuleSets: sortedByID(ruleSets, id: \.id).map(backup),
             parseRules: sortedByID(parseRules, id: \.id).map(backup),
@@ -371,6 +376,7 @@ public final class ExportService: Loggable {
             sinkingFundContributions: sortedByID(contributions, id: \.id).map(backup),
             goals: sortedByID(goals, id: \.id).map(backup),
             budgetAlerts: sortedByID(alerts, id: \.id).map(backup),
+            notificationAlerts: sortedByID(notificationAlerts, id: \.id).map(backup),
             tags: sortedByID(tags, id: \.id).map(backup),
             lines: sortedByID(lines, id: \.id).map(backup)
         )
@@ -389,6 +395,17 @@ public final class ExportService: Loggable {
             weeklySummaryEnabled: settings.weeklySummaryEnabled,
             budgetAlertsEnabled: settings.budgetAlertsEnabled,
             largeTransactionAlertsEnabled: settings.largeTransactionAlertsEnabled,
+            everyTransactionAlertsEnabled: settings.everyTransactionAlertsEnabled,
+            transactionReviewAlertsEnabled: settings.transactionReviewAlertsEnabled,
+            transactionAlertDeliveryModeRaw: settings.transactionAlertDeliveryModeRaw,
+            transactionAlertDailyCap: settings.transactionAlertDailyCap,
+            notificationPrivacyLevelRaw: settings.notificationPrivacyLevelRaw,
+            reminderTimesMinutesCSV: settings.reminderTimesMinutesCSV,
+            activeWeekdaysMask: settings.activeWeekdaysMask,
+            routineReminderDailyCap: settings.routineReminderDailyCap,
+            quietHoursEnabled: settings.quietHoursEnabled,
+            quietHoursStartMinutes: settings.quietHoursStartMinutes,
+            quietHoursEndMinutes: settings.quietHoursEndMinutes,
             privacyModeEnabled: settings.privacyModeEnabled,
             largeTransactionThresholdMinor: settings.largeTransactionThresholdMinor,
             lastNotificationScanAt: settings.lastNotificationScanAt,
@@ -490,6 +507,33 @@ public final class ExportService: Loggable {
             hitCount: memory.hitCount,
             lastSeenAt: memory.lastSeenAt,
             createdAt: memory.createdAt
+        )
+    }
+
+    private func backup(_ outcome: SuggestionOutcome) -> BackupSuggestionOutcome {
+        BackupSuggestionOutcome(
+            id: outcome.id,
+            createdAt: outcome.createdAt,
+            merchantKey: outcome.merchantKey,
+            merchantDisplayName: outcome.merchantDisplayName,
+            merchantMemoryID: outcome.merchantMemoryID,
+            entryID: outcome.entryID,
+            outcomeRaw: outcome.outcomeRaw,
+            originRaw: outcome.originRaw,
+            transactionKindRaw: outcome.transactionKindRaw,
+            sourceRaw: outcome.sourceRaw,
+            accountID: outcome.accountID,
+            currencyCode: outcome.currencyCode,
+            amountMinor: outcome.amountMinor,
+            payeeEdited: outcome.payeeEdited,
+            categoryKindRaw: outcome.categoryKindRaw,
+            wasSplit: outcome.wasSplit,
+            suggestedCategoryID: outcome.suggestedCategoryID,
+            chosenCategoryID: outcome.chosenCategoryID,
+            suggestedAccountID: outcome.suggestedAccountID,
+            chosenAccountID: outcome.chosenAccountID,
+            splitCategoryIDsJSON: outcome.splitCategoryIDsJSON,
+            merchantLearningChoiceRaw: outcome.merchantLearningChoiceRaw
         )
     }
 
@@ -770,6 +814,19 @@ public final class ExportService: Loggable {
         )
     }
 
+    private func backup(_ alert: NotificationAlertRecord) -> BackupNotificationAlert {
+        BackupNotificationAlert(
+            id: alert.id,
+            identityKey: alert.identityKey,
+            kindRaw: alert.kindRaw,
+            requestIdentifier: alert.requestIdentifier,
+            stateRaw: alert.stateRaw,
+            scheduledAt: alert.scheduledAt,
+            entryID: alert.entryID,
+            envelopeID: alert.envelopeID
+        )
+    }
+
     // MARK: - Merge
 
     private func merge(_ document: BackupDocument, applySettings: Bool = true) throws -> RestoreSummary {
@@ -784,6 +841,7 @@ public final class ExportService: Loggable {
         var memories = try index(MerchantMemory.self, id: \.id)
         var aliases = try index(MerchantAlias.self, id: \.id)
         var ingestMemories = try index(IngestMemory.self, id: \.id)
+        var suggestionOutcomes = try index(SuggestionOutcome.self, id: \.id)
         var smartRules = try index(SmartRule.self, id: \.id)
         var ruleSets = try index(ParseRuleSet.self, id: \.id)
         var parseRules = try index(ParseRule.self, id: \.id)
@@ -799,6 +857,7 @@ public final class ExportService: Loggable {
         var contributions = try index(SinkingFundContribution.self, id: \.id)
         var goals = try index(Goal.self, id: \.id)
         var alerts = try index(BudgetAlert.self, id: \.id)
+        var notificationAlerts = try index(NotificationAlertRecord.self, id: \.id)
 
         for backup in document.categoryGroups {
             if upsert(
@@ -924,6 +983,30 @@ public final class ExportService: Loggable {
                         sender: backup.sender,
                         fingerprint: backup.fingerprint,
                         reason: IngestMemoryReason(rawValue: backup.reasonRaw) ?? .notATransaction
+                    )
+                },
+                apply: { apply(backup, to: $0) }
+            ) {
+                inserted += 1
+            } else {
+                updated += 1
+            }
+        }
+
+        for backup in document.suggestionOutcomes ?? [] {
+            if upsert(
+                backup.id,
+                in: &suggestionOutcomes,
+                create: {
+                    SuggestionOutcome(
+                        merchantKey: backup.merchantKey,
+                        merchantDisplayName: backup.merchantDisplayName,
+                        outcome: SuggestionOutcomeKind(rawValue: backup.outcomeRaw) ?? .accepted,
+                        origin: SuggestionOutcomeOrigin(rawValue: backup.originRaw) ?? .explicit,
+                        transactionKind: LedgerEntryKind(rawValue: backup.transactionKindRaw) ?? .expense,
+                        source: LedgerEntrySource(rawValue: backup.sourceRaw) ?? .manual,
+                        currencyCode: backup.currencyCode,
+                        createdAt: backup.createdAt
                     )
                 },
                 apply: { apply(backup, to: $0) }
@@ -1195,6 +1278,29 @@ public final class ExportService: Loggable {
                     BudgetAlert(
                         thresholdPercent: backup.thresholdPercent,
                         lastTriggeredPeriodStart: backup.lastTriggeredPeriodStart
+                    )
+                },
+                apply: { apply(backup, to: $0) }
+            ) {
+                inserted += 1
+            } else {
+                updated += 1
+            }
+        }
+
+        for backup in document.notificationAlerts ?? [] {
+            if upsert(
+                backup.id,
+                in: &notificationAlerts,
+                create: {
+                    NotificationAlertRecord(
+                        identityKey: backup.identityKey,
+                        kind: NotificationAlertKind(rawValue: backup.kindRaw) ?? .everyTransaction,
+                        requestIdentifier: backup.requestIdentifier,
+                        state: NotificationAlertState(rawValue: backup.stateRaw) ?? .scheduled,
+                        scheduledAt: backup.scheduledAt,
+                        entryID: backup.entryID,
+                        envelopeID: backup.envelopeID
                     )
                 },
                 apply: { apply(backup, to: $0) }
@@ -1705,12 +1811,55 @@ public final class ExportService: Loggable {
         settings.weekStartsOn = backup.weekStartsOn
         settings.lockEnabled = backup.lockEnabled
         settings.lockAfterSeconds = backup.lockAfterSeconds
-        settings.notificationsEnabled = backup.notificationsEnabled
-        settings.dailyReminderEnabled = backup.dailyReminderEnabled
-        settings.inboxReminderEnabled = backup.inboxReminderEnabled
-        settings.weeklySummaryEnabled = backup.weeklySummaryEnabled
-        settings.budgetAlertsEnabled = backup.budgetAlertsEnabled
-        settings.largeTransactionAlertsEnabled = backup.largeTransactionAlertsEnabled
+        if let value = backup.notificationsEnabled { settings.notificationsEnabled = value }
+        if let value = backup.dailyReminderEnabled { settings.dailyReminderEnabled = value }
+        if let value = backup.inboxReminderEnabled { settings.inboxReminderEnabled = value }
+        if let value = backup.weeklySummaryEnabled { settings.weeklySummaryEnabled = value }
+        if let value = backup.budgetAlertsEnabled { settings.budgetAlertsEnabled = value }
+        if let value = backup.largeTransactionAlertsEnabled {
+            settings.largeTransactionAlertsEnabled = value
+        }
+        if let value = backup.everyTransactionAlertsEnabled {
+            settings.everyTransactionAlertsEnabled = value
+        }
+        if let value = backup.transactionReviewAlertsEnabled {
+            settings.transactionReviewAlertsEnabled = value
+        }
+        if let raw = backup.transactionAlertDeliveryModeRaw,
+            let mode = TransactionAlertDeliveryMode(rawValue: raw)
+        {
+            settings.transactionAlertDeliveryMode = mode
+            settings.transactionDeliveryMigrated = true
+        }
+        if let value = backup.transactionAlertDailyCap {
+            settings.transactionAlertDailyCap = TransactionAlertDeliveryMode.clampedDailyCap(value)
+        }
+        if let raw = backup.notificationPrivacyLevelRaw,
+            let level = NotificationPrivacyLevel(rawValue: raw)
+        {
+            settings.notificationPrivacyLevel = level
+        }
+        if let value = backup.reminderTimesMinutesCSV {
+            settings.reminderTimesMinutes = NotificationSchedule.parseReminderTimes(value)
+            settings.routineScheduleMigrated = true
+        }
+        if let value = backup.activeWeekdaysMask {
+            settings.activeWeekdaysMask = value & NotificationWeekdays.allBits
+        }
+        if let value = backup.routineReminderDailyCap {
+            settings.routineReminderDailyCap = min(3, max(1, value))
+        }
+        if let value = backup.quietHoursEnabled { settings.quietHoursEnabled = value }
+        if let value = backup.quietHoursStartMinutes,
+            NotificationSchedule.isValidMinute(value)
+        {
+            settings.quietHoursStartMinutes = value
+        }
+        if let value = backup.quietHoursEndMinutes,
+            NotificationSchedule.isValidMinute(value)
+        {
+            settings.quietHoursEndMinutes = value
+        }
         settings.privacyModeEnabled = backup.privacyModeEnabled
         settings.largeTransactionThresholdMinor = backup.largeTransactionThresholdMinor
         // Scan dates and the last-backup timestamp describe this device, not the backup.
@@ -1793,6 +1942,34 @@ public final class ExportService: Loggable {
         memory.hitCount = backup.hitCount
         memory.lastSeenAt = backup.lastSeenAt
         memory.createdAt = backup.createdAt
+    }
+
+    private func apply(_ backup: BackupSuggestionOutcome, to outcome: SuggestionOutcome) {
+        outcome.id = backup.id
+        outcome.createdAt = backup.createdAt
+        outcome.merchantKey = backup.merchantKey
+        outcome.merchantDisplayName = backup.merchantDisplayName
+        outcome.merchantMemoryID = backup.merchantMemoryID
+        outcome.entryID = backup.entryID
+        outcome.outcomeRaw = backup.outcomeRaw
+        outcome.originRaw = backup.originRaw
+        outcome.transactionKindRaw = backup.transactionKindRaw
+        outcome.sourceRaw = backup.sourceRaw
+        outcome.accountID = backup.accountID
+        outcome.currencyCode = backup.currencyCode
+        outcome.amountMinor = backup.amountMinor
+        outcome.payeeEdited = backup.payeeEdited
+        outcome.categoryKindRaw = backup.categoryKindRaw
+        outcome.wasSplit = backup.wasSplit
+        outcome.suggestedCategoryID = backup.suggestedCategoryID
+        outcome.chosenCategoryID = backup.chosenCategoryID
+        outcome.suggestedAccountID = backup.suggestedAccountID
+        outcome.chosenAccountID = backup.chosenAccountID
+        outcome.splitCategoryIDsJSON = backup.splitCategoryIDsJSON
+        outcome.merchantLearning =
+            MerchantLearningChoice(
+                rawValue: backup.merchantLearningChoiceRaw ?? ""
+            ) ?? .justThisTime
     }
 
     private func apply(_ backup: BackupSmartRule, to rule: SmartRule) {
@@ -1994,6 +2171,17 @@ public final class ExportService: Loggable {
         alert.thresholdPercent = backup.thresholdPercent
         alert.lastTriggeredPeriodStart = backup.lastTriggeredPeriodStart
         alert.createdAt = backup.createdAt
+    }
+
+    private func apply(_ backup: BackupNotificationAlert, to alert: NotificationAlertRecord) {
+        alert.id = backup.id
+        alert.identityKey = backup.identityKey
+        alert.kindRaw = backup.kindRaw
+        alert.requestIdentifier = backup.requestIdentifier
+        alert.stateRaw = backup.stateRaw
+        alert.scheduledAt = backup.scheduledAt
+        alert.entryID = backup.entryID
+        alert.envelopeID = backup.envelopeID
     }
 
     // MARK: - Helpers

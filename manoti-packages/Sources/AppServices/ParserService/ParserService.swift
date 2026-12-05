@@ -235,3 +235,161 @@ nonisolated enum FriendlyText {
         return cleaned.capitalized
     }
 }
+
+/// A last-resort reader for bank receipts that no installed rule recognises.
+///
+/// It only extracts the fields needed to attach a receipt to an existing M-PESA movement:
+/// a currency amount, a date and time from the message, and a merchant. It never creates a
+/// ledger entry; the caller must find exactly one matching expense.
+nonisolated enum PartialReceiptParser {
+    static func parse(text: String, sender: String?, receivedAt: Date) -> ParsedMessage? {
+        let collapsed =
+            text
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !collapsed.isEmpty else {
+            return nil
+        }
+
+        let lower = collapsed.lowercased()
+        let looksLikePayment = ["paid", "payment", "purchase", "debited", "charged"]
+            .contains { lower.contains($0) }
+        guard looksLikePayment else {
+            return nil
+        }
+
+        guard let amount = transactionAmount(in: collapsed) else {
+            return nil
+        }
+
+        guard let stamp = messageDate(in: collapsed) else {
+            return nil
+        }
+
+        let date = DateExtractor.extract(
+            date: stamp.date,
+            time: stamp.time,
+            ampm: stamp.ampm,
+            fallback: receivedAt
+        )
+        guard date.fromMessage else {
+            return nil
+        }
+
+        guard let payee = merchant(in: collapsed) else {
+            return nil
+        }
+
+        return ParsedMessage(
+            ruleSetName: "Bank receipt",
+            ruleName: "Unrecognised bank receipt",
+            messageType: .expense,
+            role: .confirmation,
+            amountMinor: amount.minorUnits,
+            currencyCode: amount.currency.code,
+            feeMinor: 0,
+            payee: payee,
+            reference: "",
+            counterpartReference: "",
+            accountHint: "",
+            cardLast4: "",
+            balanceAfterMinor: nil,
+            occurredAt: date.date,
+            dateFromMessage: true,
+            confidence: 0.5,
+            rawText: text,
+            sender: sender ?? ""
+        )
+    }
+
+    private static func transactionAmount(in text: String) -> Money? {
+        let pattern =
+            "(?:KSHS|KSH|KES|USD|EUR|GBP|UGX|TZS|RWF|ZAR|AED|INR|JPY|CNY|CAD|AUD|CHF|KWD|BHD|OMR|TND|JOD|LYD|IQD|\\$|£|€)\\.?\\s?[0-9][0-9,]*(?:\\.[0-9]{1,2})?"
+        guard let matches = allMatches(pattern, in: text) else {
+            return nil
+        }
+
+        for match in matches {
+            let before = prefix(before: match.range, in: text, length: 12).lowercased()
+            if ["fee", "cost", "charge", "balance", "commission"].contains(where: before.contains) {
+                continue
+            }
+
+            if let parsed = MoneyParser.parse(match.value),
+                parsed.hadCurrencyToken,
+                parsed.money.minorUnits > 0
+            {
+                return parsed.money
+            }
+        }
+
+        return nil
+    }
+
+    private static func messageDate(in text: String) -> (date: String, time: String, ampm: String?)? {
+        guard let date = firstMatch("([0-9]{1,2}[-/.][0-9]{1,2}[-/.][0-9]{2,4})", in: text),
+            let time = firstMatch("([0-9]{1,2}:[0-9]{2})", in: text)
+        else {
+            return nil
+        }
+
+        let ampm = firstMatch("([AP]M)", in: text)
+        return (date, time, ampm)
+    }
+
+    private static func merchant(in text: String) -> String? {
+        let pattern =
+            "(?i)(?:paid to|payment to|pay to|merchant[:\\s]+|at)\\s+([A-Za-z0-9][A-Za-z0-9 &'’._-]{1,60}?)(?=\\s+(?:on|for|ref|reference|acct|account|has|was|successful|confirmed)\\b|\\s*[.,]|\\s+[0-9]{1,2}[-/.][0-9]{1,2}|\\s*$)"
+
+        guard var value = firstMatch(pattern, in: text) else {
+            return nil
+        }
+
+        value =
+            value
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".,;:"))
+
+        guard value.count >= 2, value.contains(where: { $0.isLetter }) else {
+            return nil
+        }
+
+        return FriendlyText.payee(value, in: text)
+    }
+
+    private struct Match {
+        let value: String
+        let range: Range<String.Index>
+    }
+
+    private static func allMatches(_ pattern: String, in text: String) -> [Match]? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return nil
+        }
+
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.matches(in: text, range: range).compactMap { match in
+            let valueRange =
+                match.numberOfRanges > 1 && match.range(at: 1).location != NSNotFound
+                ? match.range(at: 1) : match.range
+            guard let swiftRange = Range(valueRange, in: text) else {
+                return nil
+            }
+
+            return Match(value: String(text[swiftRange]), range: swiftRange)
+        }
+    }
+
+    private static func firstMatch(_ pattern: String, in text: String) -> String? {
+        allMatches(pattern, in: text)?.first?.value
+    }
+
+    private static func prefix(before range: Range<String.Index>, in text: String, length: Int) -> String {
+        let start =
+            text.index(range.lowerBound, offsetBy: -length, limitedBy: text.startIndex)
+            ?? text.startIndex
+        return String(text[start..<range.lowerBound])
+    }
+}

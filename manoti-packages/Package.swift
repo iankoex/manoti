@@ -29,10 +29,12 @@ let package = Package(
         .library(name: "BudgetFeature", targets: ["BudgetFeature"]),
         .library(name: "QuickAddFeature", targets: ["QuickAddFeature"]),
         .library(name: "EntryFormFeature", targets: ["EntryFormFeature"]),
+        .library(name: "CategoryFeature", targets: ["CategoryFeature"]),
         .library(name: "LedgerFeature", targets: ["LedgerFeature"]),
         .library(name: "TransfersFeature", targets: ["TransfersFeature"]),
         .library(name: "InboxFeature", targets: ["InboxFeature"]),
         .library(name: "SettingsFeature", targets: ["SettingsFeature"]),
+        .library(name: "SharingFeature", targets: ["SharingFeature"]),
         .library(name: "Automation", targets: ["Automation"]),
         .library(name: "RulesFeature", targets: ["RulesFeature"]),
         .library(name: "ReconcileFeature", targets: ["ReconcileFeature"]),
@@ -115,13 +117,18 @@ let package = Package(
             swiftSettings: swiftSettings
         ),
         .target(
-            name: "EntryFormFeature",
+            name: "CategoryFeature",
             dependencies: ["AppModels", "AppServices", "Modifiers", "AppPackageExtensions"],
             swiftSettings: swiftSettings
         ),
         .target(
+            name: "EntryFormFeature",
+            dependencies: ["AppModels", "AppServices", "Modifiers", "AppPackageExtensions", "CategoryFeature"],
+            swiftSettings: swiftSettings
+        ),
+        .target(
             name: "LedgerFeature",
-            dependencies: ["AppModels", "AppServices", "Modifiers", "EntryFormFeature"],
+            dependencies: ["AppModels", "AppServices", "Modifiers", "EntryFormFeature", "TransfersFeature"],
             swiftSettings: swiftSettings
         ),
         .target(
@@ -153,8 +160,13 @@ let package = Package(
             name: "SettingsFeature",
             dependencies: [
                 "AppModels", "AppServices", "Modifiers", "AppPackageExtensions", "RulesFeature",
-                "ReconcileFeature", "TagsFeature",
+                "ReconcileFeature", "TagsFeature", "SharingFeature", "CategoryFeature",
             ],
+            swiftSettings: swiftSettings
+        ),
+        .target(
+            name: "SharingFeature",
+            dependencies: ["AppModels", "AppServices", "Modifiers", "AppPackageExtensions"],
             swiftSettings: swiftSettings
         ),
         .target(
@@ -164,7 +176,7 @@ let package = Package(
         ),
         .target(
             name: "TransfersFeature",
-            dependencies: ["AppModels", "AppServices", "Modifiers", "AppPackageExtensions"],
+            dependencies: ["AppModels", "AppServices", "Modifiers", "AppPackageExtensions", "EntryFormFeature"],
             swiftSettings: swiftSettings
         ),
         .target(
@@ -182,7 +194,7 @@ let package = Package(
             dependencies: [
                 "AppModels", "AppPackageExtensions", "AppServices", "Automation", "LoansFeature", "InvestmentsFeature",
                 "BudgetFeature", "LedgerFeature", "SettingsFeature", "ReconcileFeature", "InsightsFeature",
-                "QuickAddFeature", "TransfersFeature", "EntryFormFeature",
+                "QuickAddFeature", "TransfersFeature", "EntryFormFeature", "SharingFeature", "CategoryFeature",
             ],
             swiftSettings: swiftSettings
         ),

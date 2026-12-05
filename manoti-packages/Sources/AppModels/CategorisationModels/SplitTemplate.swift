@@ -51,9 +51,11 @@ nonisolated public struct SplitTemplate: Codable, Equatable, Sendable {
         let allocated = normalised.reduce(0) { $0 + $1.weightBasisPoints }
         let missing = 10_000 - allocated
 
-        if missing != 0, let largest = normalised.indices.max(by: {
-            normalised[$0].weightBasisPoints < normalised[$1].weightBasisPoints
-        }) {
+        if missing != 0,
+            let largest = normalised.indices.max(by: {
+                normalised[$0].weightBasisPoints < normalised[$1].weightBasisPoints
+            })
+        {
             let line = normalised[largest]
             normalised[largest] = SplitTemplateLine(
                 categoryID: line.categoryID,
@@ -113,19 +115,21 @@ nonisolated public struct SplitTemplate: Codable, Equatable, Sendable {
         var difference = totalMinor - amounts.reduce(0, +)
 
         while difference > 0 {
-            let index = lines.indices.max { lhs, rhs in
-                let left = (totalMinor * Int64(lines[lhs].weightBasisPoints)) % 10_000
-                let right = (totalMinor * Int64(lines[rhs].weightBasisPoints)) % 10_000
-                return left < right
-            } ?? 0
+            let index =
+                lines.indices.max { lhs, rhs in
+                    let left = (totalMinor * Int64(lines[lhs].weightBasisPoints)) % 10_000
+                    let right = (totalMinor * Int64(lines[rhs].weightBasisPoints)) % 10_000
+                    return left < right
+                } ?? 0
             amounts[index] += 1
             difference -= 1
         }
 
         while difference < 0 {
-            guard let index = amounts.indices
-                .filter({ amounts[$0] > 1 })
-                .max(by: { amounts[$0] < amounts[$1] })
+            guard
+                let index = amounts.indices
+                    .filter({ amounts[$0] > 1 })
+                    .max(by: { amounts[$0] < amounts[$1] })
             else {
                 return nil
             }

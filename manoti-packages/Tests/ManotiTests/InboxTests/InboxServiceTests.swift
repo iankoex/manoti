@@ -57,7 +57,7 @@ struct InboxServiceTests {
         #expect(suggestions.first?.category.name == "Uncategorised")
     }
 
-    @Test("Confirming requires an account; the review save learns the merchant")
+    @Test("Confirming requires an account and does not teach the merchant by default")
     func confirm() throws {
         let (inbox, context) = try makeServices()
         let entry = pendingEntry(kind: .expense, payee: "Shell Bellevue", in: context)
@@ -79,15 +79,85 @@ struct InboxServiceTests {
         )
         form.selectedAccountID = account.id
         form.selectedCategoryID = category.id
-        try form.save(ledger: LedgerService(context: context))
+        try form.save(ledger: LedgerService(context: context), recordsMerchantLearning: false)
         try inbox.confirm(entry, account: form.selectedAccount, category: form.selectedCategory)
 
         #expect(entry.status == .confirmed)
         #expect(entry.account?.id == account.id)
+        #expect(try context.fetchCount(FetchDescriptor<MerchantMemory>()) == 0)
+    }
+
+    @Test("Remembering a review teaches the accepted category and account")
+    func rememberTeaches() throws {
+        let (inbox, context) = try makeServices()
+        let entry = pendingEntry(kind: .expense, payee: "Shell Bellevue", in: context)
+        let account = Account(name: "M-Pesa", kind: .mobileMoney)
+        context.insert(account)
+        let category = try #require(
+            try context.fetch(FetchDescriptor<SpendingCategory>()).first { $0.name == "Fuel" }
+        )
+
+        let form = EntryFormState(
+            purpose: .review,
+            entry: entry,
+            accounts: [account],
+            categories: [category]
+        )
+        form.selectedAccountID = account.id
+        form.selectedCategoryID = category.id
+        try form.save(ledger: LedgerService(context: context), recordsMerchantLearning: false)
+        try inbox.confirm(
+            entry,
+            account: form.selectedAccount,
+            category: form.selectedCategory,
+            merchantLearning: .rememberMerchant
+        )
+
+        let memory = try #require(try context.fetch(FetchDescriptor<MerchantMemory>()).first)
+        #expect(memory.category?.id == category.id)
+        #expect(memory.account?.id == account.id)
+        #expect(memory.timesSeen == 1)
+    }
+
+    @Test("A similar merchant is merged only when the review confirms it")
+    func explicitSimilarMerchantAlias() throws {
+        let (inbox, context) = try makeServices()
+        let account = Account(name: "M-Pesa", kind: .mobileMoney)
+        context.insert(account)
+        let fuel = try #require(
+            try context.fetch(FetchDescriptor<SpendingCategory>()).first { $0.name == "Fuel" }
+        )
+        try CategoriserService(context: context).learn(
+            payee: "Shell Bellevue",
+            category: fuel,
+            account: account
+        )
+
+        let entry = pendingEntry(kind: .expense, payee: "Shell Bellevue Nairobi", in: context)
+        let form = EntryFormState(
+            purpose: .review,
+            entry: entry,
+            accounts: [account],
+            categories: [fuel]
+        )
+        form.selectedAccountID = account.id
+        form.selectedCategoryID = fuel.id
+        try form.save(ledger: LedgerService(context: context), recordsMerchantLearning: false)
+        try inbox.confirm(
+            entry,
+            account: form.selectedAccount,
+            category: form.selectedCategory,
+            merchantLearning: .rememberMerchant,
+            aliasMerchantKey: "shell bellevue"
+        )
 
         let memories = try context.fetch(FetchDescriptor<MerchantMemory>())
-        #expect(memories.first?.category?.id == category.id)
-        #expect(memories.first?.timesSeen == 1)
+        #expect(memories.count == 1)
+        #expect(try context.fetchCount(FetchDescriptor<MerchantAlias>()) == 1)
+        #expect(memories.first?.aliases?.contains { $0.aliasKey == "shell bellevue nairobi" } == true)
+
+        let outcome = try #require(try context.fetch(FetchDescriptor<SuggestionOutcome>()).first)
+        #expect(outcome.merchantMemoryID == memories.first?.id)
     }
 
     @Test("Changing a category in the ledger teaches the merchant once")
@@ -165,16 +235,14 @@ struct InboxServiceTests {
         form.selectedAccountID = account.id
         form.selectedCategoryID = category.id
 
-        try form.save(ledger: LedgerService(context: context))
+        try form.save(ledger: LedgerService(context: context), recordsMerchantLearning: false)
         try inbox.confirm(entry, account: form.selectedAccount, category: form.selectedCategory)
 
         #expect(entry.amountMinor == 25_000)
         #expect(entry.payee == "Shell Bellevue")
         #expect(entry.status == .confirmed)
         #expect(entry.primaryCategory?.id == category.id)
-
-        let memories = try context.fetch(FetchDescriptor<MerchantMemory>())
-        #expect(memories.first?.category?.id == category.id)
+        #expect(try context.fetchCount(FetchDescriptor<MerchantMemory>()) == 0)
     }
 
     @Test("Ignoring removes the entry from the pending list")
@@ -226,6 +294,32 @@ struct InboxServiceTests {
         try inbox.dismiss(message)
         #expect(try inbox.unparsed().isEmpty)
         #expect(try context.fetchCount(FetchDescriptor<UnparsedMessage>()) == 1)
+    }
+
+    @Test("Retrying an unreadable message keeps exactly one row when it still does not parse")
+    func retryUnparsedMessage() throws {
+        let (inbox, context) = try makeServices()
+        let message = UnparsedMessage(rawText: "Good morning", sender: "M-PESA")
+        context.insert(message)
+        try context.save()
+
+        let outcome = try inbox.retry(message)
+
+        #expect(outcome.status == .unrecognised)
+        #expect(try inbox.unparsed().count == 1)
+        #expect(try inbox.unparsed().first?.id == message.id)
+    }
+
+    @Test("A message whose text was not saved cannot be retried")
+    func retryWithoutSavedText() throws {
+        let (inbox, context) = try makeServices()
+        let message = UnparsedMessage(rawText: "")
+        context.insert(message)
+        try context.save()
+
+        #expect(throws: InboxError.originalMessageNotSaved) {
+            try inbox.retry(message)
+        }
     }
 
     @Test("Clearing unreadable messages deletes visible and dismissed rows")

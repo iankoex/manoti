@@ -11,6 +11,8 @@ import Observation
 @MainActor
 @Observable
 public final class TransferFormState {
+    private let editingTransfer: Transfer?
+    private let initialOccurredAt: Date?
     public var fromID: UUID? {
         didSet {
             if oldValue != fromID {
@@ -30,12 +32,20 @@ public final class TransferFormState {
     public var feeText = ""
     public var note = ""
     public var occurredAt = Date.now
-    public var showsDetails = false
 
     public var accounts: [Account] = []
 
     public init(initialFrom: UUID? = nil) {
+        self.editingTransfer = nil
+        self.initialOccurredAt = nil
         self.fromID = initialFrom
+    }
+
+    public init(transfer: Transfer, occurredAt: Date? = nil) {
+        self.editingTransfer = transfer
+        self.initialOccurredAt = occurredAt
+        self.fromID = transfer.outTransaction?.account?.id
+        self.toID = transfer.inTransaction?.account?.id
     }
 
     public var activeAccounts: [Account] {
@@ -123,6 +133,23 @@ public final class TransferFormState {
 
     public func reload(accountService: AccountService) {
         accounts = (try? accountService.fetchAccounts()) ?? []
+        guard let editingTransfer,
+            let outLeg = editingTransfer.outTransaction,
+            let inLeg = editingTransfer.inTransaction,
+            let from = outLeg.account,
+            let to = inLeg.account
+        else { return }
+
+        fromID = from.id
+        toID = to.id
+        amountText = Self.inputText(outLeg.amountMinor, currency: from.currency)
+        receivedText = Self.inputText(inLeg.amountMinor, currency: to.currency)
+        feeText = outLeg.feeMinor == 0 ? "" : Self.inputText(outLeg.feeMinor, currency: from.currency)
+        note = editingTransfer.note
+        // The two legs can carry different dates (for example, a bank alert received later
+        // than the M-PESA receipt it belongs to). Open the editor on the leg the user
+        // tapped so the date matches the entry they were looking at.
+        occurredAt = initialOccurredAt ?? editingTransfer.occurredAt
     }
 
     public func selectDefaults() {
@@ -159,14 +186,36 @@ public final class TransferFormState {
             fee = parsed.money.minorUnits
         }
 
-        try transferService.transfer(
-            from: fromAccount,
-            to: toAccount,
-            amountOutMinor: sent,
-            amountInMinor: received,
-            feeMinor: fee,
-            occurredAt: occurredAt,
-            note: note
-        )
+        if let editingTransfer {
+            try transferService.update(
+                editingTransfer,
+                from: fromAccount,
+                to: toAccount,
+                amountOutMinor: sent,
+                amountInMinor: received,
+                feeMinor: fee,
+                occurredAt: occurredAt,
+                note: note
+            )
+        } else {
+            try transferService.transfer(
+                from: fromAccount,
+                to: toAccount,
+                amountOutMinor: sent,
+                amountInMinor: received,
+                feeMinor: fee,
+                occurredAt: occurredAt,
+                note: note
+            )
+        }
+    }
+
+    /// Plain decimal text for the amount fields.
+    ///
+    /// The fields sanitise typed text and treat a comma as a decimal separator, so pre-filling
+    /// "KES 2,000.00" would be read back as "2.00". Keep the currency and grouping out.
+    private static func inputText(_ minorUnits: Int64, currency: Currency) -> String {
+        let money = Money(minorUnits: minorUnits, currency: currency)
+        return NSDecimalNumber(decimal: money.decimalValue).stringValue
     }
 }

@@ -121,7 +121,7 @@ public final class LedgerService: Loggable {
         // Only a person's own filing teaches the merchant. Ingest and reconciliation
         // create rows directly and are not evidence of a preference. A split teaches its
         // proportions, a single line teaches its category.
-        if (source == .manual || source == .shortcut), !entry.payee.isEmpty {
+        if source == .manual || source == .shortcut, !entry.payee.isEmpty {
             if let category = singleCategory(in: lines) {
                 try categoriser.recordLearning(payee: entry.payee, category: category, account: account)
             } else if let template = SplitTemplate.from(lines: lines) {
@@ -180,7 +180,8 @@ public final class LedgerService: Loggable {
         lines: [LedgerLineInput],
         payee: String,
         note: String,
-        occurredAt: Date
+        occurredAt: Date,
+        recordsMerchantLearning: Bool = true
     ) throws -> LedgerEntry {
         guard !entry.isSoftDeleted else {
             throw LedgerError.alreadyDeleted
@@ -244,8 +245,9 @@ public final class LedgerService: Loggable {
         }
 
         // A correction is the strongest signal there is; an edit that leaves the
-        // category alone must not inflate the count.
-        if !entry.payee.isEmpty {
+        // category alone must not inflate the count. Review turns this off and lets
+        // `InboxService.confirm` decide based on the explicit learning choice.
+        if recordsMerchantLearning, !entry.payee.isEmpty {
             if let category = singleCategory(in: lines), previousCategoryIDs != [category.id] {
                 try categoriser.recordLearning(payee: entry.payee, category: category, account: account)
             } else if let template = SplitTemplate.from(lines: lines), template != previousTemplate {
@@ -273,7 +275,8 @@ public final class LedgerService: Loggable {
         category: SpendingCategory? = nil,
         payee: String,
         note: String,
-        occurredAt: Date
+        occurredAt: Date,
+        recordsMerchantLearning: Bool = true
     ) throws -> LedgerEntry {
         try update(
             entry,
@@ -284,7 +287,8 @@ public final class LedgerService: Loggable {
             lines: Self.singleLine(kind: kind, amountMinor: amountMinor, category: category),
             payee: payee,
             note: note,
-            occurredAt: occurredAt
+            occurredAt: occurredAt,
+            recordsMerchantLearning: recordsMerchantLearning
         )
     }
 

@@ -126,6 +126,29 @@ struct CategoriserServiceTests {
         #expect(trusted.first?.isAutoApplicable == true)
     }
 
+    @Test("Always-file creates an exact memory for a new merchant")
+    func autoApplyCreatesExactMemory() throws {
+        let context = try makeContext()
+        let categoriser = CategoriserService(context: context)
+        let shopping = try category("Household", in: context)
+        let account = Account(name: "Cash", kind: .cash)
+        context.insert(account)
+
+        try categoriser.setAutoApply(
+            true,
+            for: "New Merchant",
+            category: shopping,
+            account: account
+        )
+
+        let memories = try context.fetch(FetchDescriptor<MerchantMemory>())
+        let memory = try #require(memories.first { $0.merchantKey == "new merchant" })
+        #expect(memory.autoApply)
+        #expect(memory.category?.id == shopping.id)
+        #expect(memory.account?.id == account.id)
+        #expect(memories.count == 1)
+    }
+
     @Test("An archived category is never suggested")
     func archivedCategory() throws {
         let context = try makeContext()
@@ -298,12 +321,15 @@ struct CategoriserServiceTests {
             amountMinor: 1_000
         )
 
-        #expect(suggestions.contains { $0.category.id == fuel.id && $0.reason == "Similar merchant: Shell Bellevue" })
-        #expect(suggestions.first { $0.reason == "Similar merchant: Shell Bellevue" }?.confidence == 0.8)
+        let similar = try #require(suggestions.first { $0.reason == "Similar merchant: Shell Bellevue" })
+        #expect(similar.category.id == fuel.id)
+        #expect(similar.confidence == 0.8)
+        #expect(similar.similarMerchantKey == "shell bellevue")
+        #expect(similar.similarMerchantDisplayName == "Shell Bellevue")
     }
 
-    @Test("A near-miss confirmation keeps one memory and records the spelling")
-    func aliasNearMiss() throws {
+    @Test("A similar merchant does not create an alias or merge histories")
+    func similarMerchantDoesNotMerge() throws {
         let context = try makeContext()
         let categoriser = CategoriserService(context: context)
         let fuel = try category("Fuel", in: context)
@@ -312,11 +338,36 @@ struct CategoriserServiceTests {
         try categoriser.learn(payee: "Shell Bellevue Nairobi", category: fuel)
 
         let memories = try context.fetch(FetchDescriptor<MerchantMemory>())
-        let memory = try #require(memories.first)
 
+        #expect(memories.count == 2)
+        #expect(try context.fetchCount(FetchDescriptor<MerchantAlias>()) == 0)
+        #expect(memories.first { $0.merchantKey == "shell bellevue" }?.timesSeen == 1)
+        #expect(memories.first { $0.merchantKey == "shell bellevue nairobi" }?.timesSeen == 1)
+    }
+
+    @Test("An explicitly confirmed alias still shares one memory")
+    func confirmedAliasMatches() throws {
+        let context = try makeContext()
+        let categoriser = CategoriserService(context: context)
+        let fuel = try category("Fuel", in: context)
+
+        try categoriser.learn(payee: "Shell Bellevue", category: fuel)
+        try categoriser.confirmAlias(payee: "Shell Bellevue Nairobi", merchantKey: "shell bellevue")
+        try context.save()
+
+        let suggestions = try categoriser.suggest(payee: "Shell Bellevue Nairobi", amountMinor: 1_000)
+        let aliased = try #require(
+            suggestions.first { $0.reason == "Similar merchant: Shell Bellevue" }
+        )
+        #expect(aliased.confidence == 0.85)
+        #expect(aliased.similarMerchantKey == nil)
+
+        try categoriser.learn(payee: "Shell Bellevue Nairobi", category: fuel)
+
+        let memories = try context.fetch(FetchDescriptor<MerchantMemory>())
         #expect(memories.count == 1)
-        #expect(memory.timesSeen == 2)
-        #expect(memory.aliases?.contains { $0.aliasKey == "shell bellevue nairobi" } == true)
+        #expect(memories.first?.timesSeen == 2)
+        #expect(memories.first?.aliases?.contains { $0.aliasKey == "shell bellevue nairobi" } == true)
     }
 
     @Test("A merchant filed under two categories keeps the other one available")

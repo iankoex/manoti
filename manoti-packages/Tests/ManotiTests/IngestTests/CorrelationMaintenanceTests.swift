@@ -34,9 +34,10 @@ struct CorrelationMaintenanceTests {
         let mobile = try accounts.create(name: "M-Pesa", kind: .mobileMoney)
         try accounts.addIdentifier(value: "M-PESA", type: .sender, to: mobile)
 
-        let date = Calendar.current.date(
-            from: DateComponents(year: 2026, month: 11, day: 25, hour: 17, minute: 58)
-        ) ?? Date()
+        let date =
+            Calendar.current.date(
+                from: DateComponents(year: 2026, month: 11, day: 25, hour: 17, minute: 58)
+            ) ?? Date()
 
         let entry = LedgerEntry(
             kind: .expense,

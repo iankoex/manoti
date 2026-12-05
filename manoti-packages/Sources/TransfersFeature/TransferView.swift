@@ -7,7 +7,7 @@ import AppModels
 import AppServices
 import SwiftUI
 
-/// Standalone transfer sheet (opened from Home). The Add sheet embeds `TransferFormView` directly.
+/// Standalone transfer sheet for creating or editing a linked transfer.
 public struct TransferView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AccountService.self) private var accountService
@@ -16,21 +16,29 @@ public struct TransferView: View {
     @State private var state: TransferFormState
     @State private var errorMessage: String?
 
+    private let transfer: Transfer?
+
     public init(from account: Account? = nil) {
+        self.transfer = nil
         _state = State(initialValue: TransferFormState(initialFrom: account?.id))
+    }
+
+    public init(transfer: Transfer, occurredAt: Date? = nil) {
+        self.transfer = transfer
+        _state = State(initialValue: TransferFormState(transfer: transfer, occurredAt: occurredAt))
     }
 
     public var body: some View {
         NavigationStack {
             TransferFormView(state: state)
-                .navigationTitle("Transfer")
+                .navigationTitle(transfer == nil ? "Transfer" : "Edit transfer")
                 .navigationBarTitleDisplayModeInlineCompat()
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Cancel", action: dismiss.callAsFunction)
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Save", action: save)
+                        Button(transfer == nil ? "Save" : "Update", action: save)
                             .buttonStyle(.glassProminent)
                             .disabled(!state.canSave)
                     }

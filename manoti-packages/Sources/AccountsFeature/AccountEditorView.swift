@@ -94,21 +94,12 @@ struct AccountEditorView: View {
 
     private var appearanceSection: some View {
         Section("Appearance") {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8), spacing: 10) {
-                ForEach(ManotiPalette.accountColours, id: \.self) { hex in
-                    ColourSwatch(hex: hex, isSelected: colorHex == hex)
-                        .onTapGesture { colorHex = hex }
-                }
-            }
-            .padding(.vertical, 4)
-
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: 10) {
-                ForEach(ManotiPalette.accountSymbols, id: \.self) { symbol in
-                    SymbolSwatch(symbol: symbol, hex: colorHex, isSelected: symbolName == symbol)
-                        .onTapGesture { symbolName = symbol }
-                }
-            }
-            .padding(.vertical, 4)
+            ManotiAppearancePicker(
+                colorHex: $colorHex,
+                symbolName: $symbolName,
+                colours: ManotiPalette.accountColours,
+                symbols: ManotiPalette.accountSymbols
+            )
         }
     }
 
@@ -168,43 +159,6 @@ struct AccountEditorView: View {
             default:
                 error.localizedDescription
         }
-    }
-}
-
-private struct ColourSwatch: View {
-    let hex: String
-    let isSelected: Bool
-
-    var body: some View {
-        Circle()
-            .fill(ManotiColor.forHex(hex))
-            .frame(width: 28, height: 28)
-            .overlay {
-                Circle()
-                    .strokeBorder(.primary, lineWidth: isSelected ? 2 : 0)
-                    .padding(-3)
-            }
-            .accessibilityLabel(hex)
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-private struct SymbolSwatch: View {
-    let symbol: String
-    let hex: String
-    let isSelected: Bool
-
-    var body: some View {
-        Image(systemName: symbol)
-            .font(.subheadline)
-            .foregroundStyle(ManotiColor.forHex(hex))
-            .frame(width: 34, height: 34)
-            .background(
-                ManotiColor.forHex(hex).opacity(isSelected ? 0.22 : 0.08),
-                in: .rect(cornerRadius: 8)
-            )
-            .accessibilityLabel(symbol)
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 

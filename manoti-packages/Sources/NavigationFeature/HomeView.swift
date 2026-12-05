@@ -105,7 +105,8 @@ public struct HomeView: View {
         recent = (try? ledgerService.recent(limit: 6)) ?? []
 
         let openTags = (try? tagService.fetchTags()) ?? []
-        tags = openTags
+        tags =
+            openTags
             .map { tag in
                 (tag, tag.lines?.compactMap { $0.entry?.occurredAt }.max() ?? .distantPast)
             }
@@ -223,61 +224,86 @@ private struct TagsCard: View {
     let summaries: [UUID: TagSummary]
 
     var body: some View {
-        if !tags.isEmpty {
-            VStack(alignment: .leading, spacing: ManotiSpacing.small) {
-                NavigationLink {
-                    TagsView()
-                        .navigationTitle("Tags")
-                } label: {
-                    HStack {
-                        Text("Tags")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: ManotiSpacing.small) {
+            header
 
-                        Spacer()
-
-                        HStack(spacing: 3) {
-                            Text("See all")
-                                .font(.caption.weight(.medium))
-
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                        }
-                        .foregroundStyle(.secondary)
-                    }
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-
-                ForEach(tags) { tag in
-                    NavigationLink {
-                        TagDetailView(tag: tag)
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: tag.symbolName)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(ManotiColor.forHex(tag.colorHex))
-                                .frame(width: 24, height: 24)
-                                .background(ManotiColor.forHex(tag.colorHex).opacity(0.12), in: .circle)
-
-                            Text(tag.name)
-                                .font(.subheadline)
-                                .lineLimit(1)
-
-                            Spacer(minLength: 8)
-
-                            if let summary = summaries[tag.id] {
-                                AmountText(summary.balance, style: .subheadline.weight(.medium))
-                            }
-                        }
-                        .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                }
+            if tags.isEmpty {
+                emptyState
+            } else {
+                tagRows
             }
-            .padding(ManotiSpacing.regular)
-            .background(.quaternary.opacity(0.25), in: .rect(cornerRadius: 16))
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(ManotiSpacing.regular)
+        .background(.quaternary.opacity(0.25), in: .rect(cornerRadius: 16))
+    }
+
+    private var header: some View {
+        NavigationLink {
+            TagsView()
+                .navigationTitle("Tags")
+        } label: {
+            HStack {
+                Text("Tags")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                HStack(spacing: 3) {
+                    Text("See all")
+                        .font(.caption.weight(.medium))
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                }
+                .foregroundStyle(.secondary)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("See all tags")
+    }
+
+    private var tagRows: some View {
+        ForEach(tags) { tag in
+            NavigationLink {
+                TagDetailView(tag: tag)
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: tag.symbolName)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(ManotiColor.forHex(tag.colorHex))
+                        .frame(width: 24, height: 24)
+                        .background(ManotiColor.forHex(tag.colorHex).opacity(0.12), in: .circle)
+
+                    Text(tag.name)
+                        .font(.subheadline)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 8)
+
+                    if let summary = summaries[tag.id] {
+                        AmountText(summary.balance, style: .subheadline.weight(.medium))
+                    }
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("No open tags yet")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+
+            Text("Create a tag to group related money.")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 4)
     }
 }
 

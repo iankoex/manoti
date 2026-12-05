@@ -26,6 +26,17 @@ public enum ManotiPalette {
         "simcard",
     ]
 
+    /// Curated, commonly useful SF Symbols for user-customised records.
+    public static let commonSymbols: [String] = [
+        "tag", "folder", "square.grid.2x2", "circle", "star", "heart", "person", "person.2",
+        "house", "building", "building.2", "building.columns", "briefcase", "wallet.bifold", "creditcard",
+        "banknote", "phone", "simcard", "cart", "basket", "bag", "gift", "fork.knife", "cup.and.saucer",
+        "car", "car.fill", "bus", "tram", "bicycle", "airplane", "fuelpump", "bolt", "drop", "wifi",
+        "cross.case", "pills", "graduationcap", "book", "tshirt", "gamecontroller", "film", "music.note",
+        "leaf", "pawprint", "wrench.and.screwdriver", "shippingbox", "doc.text", "tray.full", "calendar",
+        "chart.pie", "chart.bar", "arrow.left.arrow.right", "plus", "questionmark.circle",
+    ]
+
     public static let categoryColours: [String] = [
         "#0A84FF",
         "#FF9F0A",

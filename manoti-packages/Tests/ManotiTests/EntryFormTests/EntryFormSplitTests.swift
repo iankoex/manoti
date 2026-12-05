@@ -65,6 +65,24 @@ struct EntryFormSplitTests {
         )
     }
 
+    @Test("Collapsing split lines warns only when line data would be lost")
+    func collapseWarning() throws {
+        let fixtures = try makeFixtures()
+        let state = makeState(fixtures)
+        state.amountText = "100"
+        state.beginSplit()
+
+        #expect(state.isSplit)
+        #expect(!state.splitWouldDiscardContent)
+
+        state.lineDrafts?[0].amountText = "90"
+        #expect(state.splitWouldDiscardContent)
+
+        state.lineDrafts?[0].amountText = "100"
+        state.addLine()
+        #expect(state.splitWouldDiscardContent)
+    }
+
     @Test("A one-line entry saves its category and tag")
     func singleLineSaves() throws {
         let fixtures = try makeFixtures()

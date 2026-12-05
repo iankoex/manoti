@@ -661,7 +661,7 @@ struct ReconciliationServiceTests {
 
     @Test("Both reconcile models are in the schema and keep their inverse")
     func schemaAndInverse() throws {
-        #expect(ManotiSchema.models.count == 29)
+        #expect(ManotiSchema.models.count == 31)
         #expect(ManotiSchema.models.contains { $0 == ReconcileSession.self })
         #expect(ManotiSchema.models.contains { $0 == ReconcileMessage.self })
 

@@ -33,6 +33,7 @@
                 { "path": "2026-11-22-manoti-add-category-picker.md" },
                 { "path": "2026-11-22-manoti-review-remediation.md" },
                 { "path": "2026-11-23-inbox-learning-and-merchant-memory.md" },
+                { "path": "2026-12-04-manoti-learning-phase-1.md" },
               ],
             }, {
               "kind": "group",
@@ -50,8 +51,6 @@
             },
           ],
         },
-        { "path": "CODE-REVIEW-2026-11-22.md" },
-        { "path": "HANDOVER.md" },
       ],
     }, {
       "kind": "folder",

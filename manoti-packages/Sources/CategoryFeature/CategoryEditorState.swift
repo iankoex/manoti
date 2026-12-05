@@ -1,6 +1,6 @@
 //
 //  CategoryEditorState.swift
-//  SettingsFeature
+//  CategoryFeature
 //
 
 import AppModels
@@ -40,7 +40,8 @@ public final class CategoryEditorState {
         category: SpendingCategory?,
         groups: [CategoryGroup],
         categories: [SpendingCategory],
-        displayCurrency: Currency = CurrencyCatalog.defaultCurrency
+        displayCurrency: Currency = CurrencyCatalog.defaultCurrency,
+        initialKind: CategoryKind = .expense
     ) {
         self.category = category
         self.groups = groups
@@ -69,7 +70,7 @@ public final class CategoryEditorState {
             monthlyDefaultText = ""
             groupID = groups.first?.id
             isArchived = false
-            kind = .expense
+            kind = initialKind
         }
     }
 

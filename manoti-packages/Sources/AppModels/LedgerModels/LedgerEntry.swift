@@ -155,4 +155,10 @@ public final class LedgerEntry {
     public var payeeIsUnedited: Bool {
         payee.isEmpty || (!ingestPayee.isEmpty && payee == ingestPayee)
     }
+
+    /// True only when the message supplied a payee and the user replaced it. A manual entry has
+    /// no ingested payee to compare against, so it is not reported as an edit.
+    public var payeeWasEdited: Bool {
+        !ingestPayee.isEmpty && !payee.isEmpty && payee != ingestPayee
+    }
 }

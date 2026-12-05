@@ -8,11 +8,10 @@ import Foundation
 
 /// Pure rules for deciding whether two messages describe the same money movement.
 ///
-/// The reference is the identity. Amount, direction and time are corroboration, so a
-/// reversal or a receipt for a different amount is never folded into the original.
+/// The reference is the identity. Amount and direction are corroboration, so a reversal or
+/// a receipt for a different amount is never folded into the original. Time is deliberately
+/// not a gate: a bank alert can be collected hours or days after its M-PESA receipt.
 nonisolated enum MovementRules {
-    /// A reference is unique, so the window is only a guard against a reused token.
-    static let referenceWindow: TimeInterval = 48 * 60 * 60
     static let amountTolerance = 0.01
 
     static func normaliseReference(_ raw: String) -> String {
@@ -78,14 +77,6 @@ nonisolated enum MovementRules {
         }
 
         return abs((otherMinor + otherFeeMinor) - minor) <= tolerance
-    }
-
-    static func isWithinWindow(
-        _ date: Date,
-        _ other: Date,
-        window: TimeInterval = referenceWindow
-    ) -> Bool {
-        abs(date.timeIntervalSince(other)) <= window
     }
 
     static func isOppositeTransferLeg(

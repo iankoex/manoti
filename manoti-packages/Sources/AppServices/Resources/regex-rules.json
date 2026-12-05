@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "revision": 2,
+  "revision": 3,
   "updatedAt": "2026-11-25T00:00:00Z",
   "rules": [
     {
@@ -38,9 +38,19 @@
       "name": "Paybill receipt",
       "type": "expense",
       "role": "confirmation",
-      "pattern": "^CONFIRMED\\.?\\s+PAYMENT OF\\s+(?<amount>(?:KSH|KES|KSHS)\\.?\\s?[\\d,]+(?:\\.\\d{1,2})?)\\s+TO\\s+(?<payee>.+?)\\((?<account>\\d+)\\)\\s+HAS BEEN RECEIVED\\.?\\s*REF:\\s*(?<ref>[A-Z0-9]+)\\s+ON\\s+(?<date>\\d{2}-\\d{2}-\\d{4})\\s+(?<time>\\d{2}:\\d{2})HRS",
+      "pattern": "^CONFIRMED\\.?\\s+PAYMENT OF\\s+(?<amount>(?:KSH|KES|KSHS)\\.?\\s?[\\d,]+(?:\\.\\d{1,2})?)\\s+TO\\s+(?<payee>.+?)\\((?<account>\\d+)\\)\\s+HAS BEEN RECEIVED\\.?\\s*(?:REF:\\s*(?<ref>[A-Z0-9]+)\\s*)?ON\\s+(?<date>\\d{2}-\\d{2}-\\d{4})\\s+(?<time>\\d{2}:\\d{2})HRS",
       "fieldPatterns": {},
       "sample": "Confirmed. Payment of Ksh. 280.00 to TABISCARE PHARMACY(2829646) has been received. Ref: UKP6H2TUYY on 25-11-2026 17:58Hrs."
+    },
+    {
+      "key": "mpesa-cash-withdrawal",
+      "name": "M-PESA cash withdrawal",
+      "type": "transferOut",
+      "pattern": "^(?<ref>[A-Z0-9]{10})\\s+CONFIRMED\\.?\\s*ON\\s+(?<date>\\d{1,2}/\\d{1,2}/\\d{2,4})\\s+AT\\s+(?<time>\\d{1,2}:\\d{2})\\s*(?<ampm>[AP]M)\\s*WITHDRAW\\s+(?<amount>(?:KSH|KES|KSHS)\\s?[\\d,]+(?:\\.\\d{1,2})?)\\s+FROM\\s+(?<account>\\d+)\\s*-\\s*(?<payee>.+?)\\s+NEW M-PESA BALANCE IS\\s*(?<balance>(?:KSH|KES|KSHS)\\s?[\\d,]+(?:\\.\\d{1,2})?)\\s*\\.?",
+      "fieldPatterns": {
+        "fee": "TRANSACTION COST,?\\s*(?<fee>(?:KSH|KES|KSHS)\\s?[\\d,]+(?:\\.\\d{1,2})?)"
+      },
+      "sample": "UKR6H33CKK Confirmed.on 27/11/26 at 6:55 PM Withdraw Ksh1,500.00 from 500108 - CELTEC COMM COMPANY LIMITED North Rift ELDORET CBD WEST New M-PESA balance is Ksh1,735.68. Transaction cost, Ksh29.00. Amount you can transact within the day is 498,500.00."
     }
   ]
 }

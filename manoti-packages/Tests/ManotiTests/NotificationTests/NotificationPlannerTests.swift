@@ -43,9 +43,20 @@ struct NotificationPlannerTests {
         weekly: Bool = false,
         budget: Bool = false,
         large: Bool = false,
+        every: Bool = false,
+        review: Bool = false,
         hideAmounts: Bool = false,
+        deliveryMode: TransactionAlertDeliveryMode? = nil,
+        privacy: NotificationPrivacyLevel = .full,
+        transactionDailyCap: Int = TransactionAlertDeliveryMode.defaultDailyCap,
         currencyCode: String = "KES",
-        thresholdMinor: Int64 = 0
+        thresholdMinor: Int64 = 0,
+        reminderTimes: [Int] = NotificationSchedule.defaultReminderTimes,
+        weekdaysMask: Int = NotificationWeekdays.everyDay.rawValue,
+        dailyCap: Int = 1,
+        quietHours: Bool = false,
+        quietStart: Int = NotificationSchedule.defaultQuietHoursStartMinutes,
+        quietEnd: Int = NotificationSchedule.defaultQuietHoursEndMinutes
     ) -> NotificationPreferences {
         NotificationPreferences(
             masterEnabled: master,
@@ -54,9 +65,18 @@ struct NotificationPlannerTests {
             weeklySummaryEnabled: weekly,
             budgetAlertsEnabled: budget,
             largeTransactionAlertsEnabled: large,
-            hideAmounts: hideAmounts,
+            transactionReviewAlertsEnabled: review,
+            privacyLevel: hideAmounts ? .merchantOnly : privacy,
+            transactionDeliveryMode: deliveryMode ?? (every ? .individual : .off),
+            transactionAlertDailyCap: transactionDailyCap,
             displayCurrency: CurrencyCatalog.currency(for: currencyCode),
-            largeTransactionThresholdMinor: thresholdMinor
+            largeTransactionThresholdMinor: thresholdMinor,
+            reminderTimesMinutes: reminderTimes,
+            activeWeekdaysMask: weekdaysMask,
+            routineReminderDailyCap: dailyCap,
+            quietHoursEnabled: quietHours,
+            quietHoursStartMinutes: quietStart,
+            quietHoursEndMinutes: quietEnd
         )
     }
 
@@ -68,9 +88,12 @@ struct NotificationPlannerTests {
         now: Date,
         hasLoggedToday: Bool = true,
         inboxCount: Int = 0,
+        unreadableCount: Int = 0,
         weekSpend: Money? = nil,
         budgetRows: [NotificationBudgetRow] = [],
-        largeEntry: NotificationLargeEntry? = nil,
+        transactionEntries: [NotificationEntry] = [],
+        digestEntries: [NotificationEntry] = [],
+        individualAlertsSentToday: Int = 0,
         preferences: NotificationPreferences
     ) -> [PlannedNotification] {
         NotificationPlanner.plan(
@@ -78,9 +101,12 @@ struct NotificationPlannerTests {
             calendar: calendar,
             hasLoggedToday: hasLoggedToday,
             inboxCount: inboxCount,
+            unreadableCount: unreadableCount,
             weekSpend: weekSpend ?? money(0),
             budgetRows: budgetRows,
-            largeEntry: largeEntry,
+            transactionEntries: transactionEntries,
+            digestEntries: digestEntries,
+            individualAlertsSentToday: individualAlertsSentToday,
             preferences: preferences
         )
     }
@@ -97,12 +123,15 @@ struct NotificationPlannerTests {
             limitMinor: 10_000,
             periodStart: try makeDate(day: 1, hour: 0)
         )
-        let entry = NotificationLargeEntry(
+        let entry = NotificationEntry(
             entryID: UUID(),
+            kind: .expense,
+            status: .confirmed,
             amountMinor: 90_000,
             currencyCode: "KES",
             payee: "Shop",
-            occurredAt: now
+            occurredAt: now,
+            isLargeEligible: true
         )
 
         let planned = plan(
@@ -111,7 +140,7 @@ struct NotificationPlannerTests {
             inboxCount: 3,
             weekSpend: money(50_000),
             budgetRows: [row],
-            largeEntry: entry,
+            transactionEntries: [entry],
             preferences: preferences(
                 master: false,
                 daily: true,
@@ -128,7 +157,7 @@ struct NotificationPlannerTests {
 
     // MARK: - Daily
 
-    @Test("The daily reminder uses the next 20:00 in the future")
+    @Test("The daily check-in uses the next selected 20:00 in the future")
     func dailyNextFire() throws {
         let evening = try makeDate(day: 22, hour: 19, minute: 30)
         let after = try makeDate(day: 22, hour: 21)
@@ -140,8 +169,8 @@ struct NotificationPlannerTests {
             plan(now: after, hasLoggedToday: false, preferences: preferences(daily: true)).first
         )
 
-        #expect(early.identifier == "manoti.daily")
-        #expect(early.kind == .dailyReminder)
+        #expect(early.identifier == "manoti.reminder.1200")
+        #expect(early.kind == .routineReminder)
         #expect(early.fireDate == (try makeDate(day: 22, hour: 20)))
         #expect(late.fireDate == (try makeDate(day: 23, hour: 20)))
     }
@@ -157,10 +186,10 @@ struct NotificationPlannerTests {
 
     // MARK: - Inbox
 
-    @Test("The Inbox reminder uses the next 19:00 and needs pending messages")
+    @Test("The Inbox digest uses the next selected time and needs pending messages")
     func inboxReminder() throws {
         let now = try makeDate(day: 22, hour: 18)
-        let after = try makeDate(day: 22, hour: 20)
+        let after = try makeDate(day: 22, hour: 21)
 
         let planned = try #require(
             plan(now: now, inboxCount: 2, preferences: preferences(inbox: true)).first
@@ -169,11 +198,11 @@ struct NotificationPlannerTests {
             plan(now: after, inboxCount: 1, preferences: preferences(inbox: true)).first
         )
 
-        #expect(planned.identifier == "manoti.inbox")
-        #expect(planned.kind == .inboxReminder)
-        #expect(planned.fireDate == (try makeDate(day: 22, hour: 19)))
+        #expect(planned.identifier == "manoti.reminder.1200")
+        #expect(planned.kind == .routineReminder)
+        #expect(planned.fireDate == (try makeDate(day: 22, hour: 20)))
         #expect(planned.body.contains("2"))
-        #expect(later.fireDate == (try makeDate(day: 23, hour: 19)))
+        #expect(later.fireDate == (try makeDate(day: 23, hour: 20)))
     }
 
     @Test("An empty Inbox schedules no reminder")
@@ -344,14 +373,18 @@ struct NotificationPlannerTests {
     private func largeEntry(
         id: UUID = UUID(),
         amount: Int64 = 5_000,
-        payee: String = "Furniture"
-    ) -> NotificationLargeEntry {
-        NotificationLargeEntry(
+        payee: String = "Furniture",
+        status: LedgerEntryStatus = .confirmed
+    ) -> NotificationEntry {
+        NotificationEntry(
             entryID: id,
+            kind: .expense,
+            status: status,
             amountMinor: amount,
             currencyCode: "KES",
             payee: payee,
-            occurredAt: Date(timeIntervalSince1970: 1_800_000_000)
+            occurredAt: Date(timeIntervalSince1970: 1_800_000_000),
+            isLargeEligible: true
         )
     }
 
@@ -362,7 +395,7 @@ struct NotificationPlannerTests {
         let planned = try #require(
             plan(
                 now: now,
-                largeEntry: entry,
+                transactionEntries: [entry],
                 preferences: preferences(large: true, thresholdMinor: 5_000)
             ).first
         )
@@ -375,21 +408,21 @@ struct NotificationPlannerTests {
         #expect(
             plan(
                 now: now,
-                largeEntry: largeEntry(amount: 4_999),
+                transactionEntries: [largeEntry(amount: 4_999)],
                 preferences: preferences(large: true, thresholdMinor: 5_000)
             ).isEmpty
         )
         #expect(
             plan(
                 now: now,
-                largeEntry: entry,
+                transactionEntries: [entry],
                 preferences: preferences(large: true, thresholdMinor: 0)
             ).isEmpty
         )
         #expect(
             plan(
                 now: now,
-                largeEntry: entry,
+                transactionEntries: [entry],
                 preferences: preferences(large: false, thresholdMinor: 1_000)
             ).isEmpty
         )
@@ -401,13 +434,100 @@ struct NotificationPlannerTests {
         let planned = try #require(
             plan(
                 now: now,
-                largeEntry: largeEntry(),
+                transactionEntries: [largeEntry()],
                 preferences: preferences(large: true, hideAmounts: true, thresholdMinor: 1_000)
             ).first
         )
 
         #expect(planned.body.contains("Furniture"))
         #expect(!planned.body.contains("KES"))
+    }
+
+    @Test("Every transaction uses the ledger entry identity and an entry route")
+    func everyTransactionAlert() throws {
+        let now = try makeDate(day: 22, hour: 12)
+        let entry = largeEntry(payee: "Cafe")
+        let planned = try #require(
+            plan(
+                now: now,
+                transactionEntries: [entry],
+                preferences: preferences(every: true)
+            ).first
+        )
+
+        #expect(planned.identifier == "manoti.tx.each.\(entry.entryID.uuidString)")
+        #expect(planned.kind == .everyTransaction)
+        #expect(planned.entryID == entry.entryID)
+        #expect(planned.route == ManotiNotificationRoute.entry(entry.entryID))
+        #expect(planned.body.contains("Cafe"))
+        #expect(planned.body.contains("KES"))
+    }
+
+    @Test("A needs-review alert uses the review identity and route")
+    func reviewAlert() throws {
+        let now = try makeDate(day: 22, hour: 12)
+        let entry = largeEntry(status: .needsReview)
+        let planned = try #require(
+            plan(
+                now: now,
+                transactionEntries: [entry],
+                preferences: preferences(review: true)
+            ).first
+        )
+
+        #expect(planned.identifier == "manoti.tx.review.\(entry.entryID.uuidString)")
+        #expect(planned.kind == .transactionReview)
+        #expect(planned.entryID == entry.entryID)
+        #expect(planned.route == ManotiNotificationRoute.entry(entry.entryID))
+        #expect(planned.body.contains("needs review"))
+    }
+
+    @Test("Overlapping categories still produce one alert per entry")
+    func oneAlertPerEntry() throws {
+        let now = try makeDate(day: 22, hour: 12)
+        let entry = largeEntry(amount: 90_000, status: .needsReview)
+
+        let large = plan(
+            now: now,
+            transactionEntries: [entry],
+            preferences: preferences(large: true, every: true, review: true, thresholdMinor: 5_000)
+        )
+        let review = plan(
+            now: now,
+            transactionEntries: [entry],
+            preferences: preferences(every: true, review: true)
+        )
+
+        #expect(large.count == 1)
+        #expect(large.first?.kind == .largeTransaction)
+        #expect(review.count == 1)
+        #expect(review.first?.kind == .transactionReview)
+    }
+
+    @Test("Transaction alerts omit amounts in privacy mode")
+    func transactionRedaction() throws {
+        let now = try makeDate(day: 22, hour: 12)
+        let entry = largeEntry(payee: "Cafe")
+
+        let every = try #require(
+            plan(
+                now: now,
+                transactionEntries: [entry],
+                preferences: preferences(every: true, hideAmounts: true)
+            ).first
+        )
+        let review = try #require(
+            plan(
+                now: now,
+                transactionEntries: [largeEntry(status: .needsReview)],
+                preferences: preferences(review: true, hideAmounts: true)
+            ).first
+        )
+
+        #expect(!every.body.contains("KES"))
+        #expect(!every.body.contains("50"))
+        #expect(review.body.contains("needs review"))
+        #expect(!review.body.contains("KES"))
     }
 
     @Test("The full plan has deterministic identifiers and order")
@@ -430,7 +550,7 @@ struct NotificationPlannerTests {
             inboxCount: 1,
             weekSpend: money(1_000),
             budgetRows: [try budgetRow(id: envelopeID, spent: 9_000)],
-            largeEntry: entry,
+            transactionEntries: [entry],
             preferences: all
         )
         let second = plan(
@@ -439,18 +559,587 @@ struct NotificationPlannerTests {
             inboxCount: 1,
             weekSpend: money(1_000),
             budgetRows: [try budgetRow(id: envelopeID, spent: 9_000)],
-            largeEntry: entry,
+            transactionEntries: [entry],
             preferences: all
         )
 
         #expect(first.map(\.identifier) == second.map(\.identifier))
         #expect(
             first.map(\.identifier) == [
-                "manoti.daily",
-                "manoti.inbox",
+                "manoti.reminder.1200",
                 "manoti.weekly",
                 "manoti.budget.\(envelopeID.uuidString).80",
                 "manoti.large.\(entry.entryID.uuidString)",
             ])
+    }
+
+    // MARK: - Configurable routines
+
+    @Test("Each selected reminder time expands into its own check")
+    func reminderTimeExpansion() throws {
+        let now = try makeDate(day: 22, hour: 7)
+
+        let planned = plan(
+            now: now,
+            hasLoggedToday: false,
+            preferences: preferences(
+                daily: true,
+                reminderTimes: [
+                    NotificationSchedule.morningMinutes,
+                    NotificationSchedule.noonMinutes,
+                    NotificationSchedule.eveningMinutes,
+                ],
+                dailyCap: 3
+            )
+        )
+
+        #expect(
+            planned.map(\.identifier) == [
+                "manoti.reminder.480",
+                "manoti.reminder.720",
+                "manoti.reminder.1200",
+            ])
+        #expect(
+            planned.map(\.fireDate) == [
+                try makeDate(day: 22, hour: 8),
+                try makeDate(day: 22, hour: 12),
+                try makeDate(day: 22, hour: 20),
+            ])
+        #expect(planned.allSatisfy { $0.kind == .routineReminder })
+    }
+
+    @Test("A reminder skips inactive days to the next selected weekday")
+    func activeWeekdays() throws {
+        // 22 November 2026 is a Sunday.
+        let now = try makeDate(day: 22, hour: 12)
+
+        let planned = plan(
+            now: now,
+            hasLoggedToday: false,
+            preferences: preferences(
+                daily: true,
+                reminderTimes: [NotificationSchedule.morningMinutes],
+                weekdaysMask: NotificationWeekdays.monday.rawValue
+            )
+        )
+
+        let notification = try #require(planned.first)
+        #expect(notification.fireDate == (try makeDate(day: 23, hour: 8)))
+        #expect(notification.identifier == "manoti.reminder.480")
+    }
+
+    @Test("No active days means no routine checks")
+    func noActiveDays() throws {
+        let now = try makeDate(day: 22, hour: 12)
+
+        #expect(
+            plan(
+                now: now,
+                hasLoggedToday: false,
+                preferences: preferences(daily: true, weekdaysMask: 0)
+            ).isEmpty
+        )
+    }
+
+    @Test("A quiet evening occurrence rolls over to the quiet-hours end")
+    func quietHoursEveningRollover() throws {
+        let now = try makeDate(day: 22, hour: 20)
+
+        let planned = plan(
+            now: now,
+            hasLoggedToday: false,
+            preferences: preferences(
+                daily: true,
+                reminderTimes: [23 * 60],
+                quietHours: true
+            )
+        )
+
+        let notification = try #require(planned.first)
+        #expect(notification.fireDate == (try makeDate(day: 23, hour: 7)))
+    }
+
+    @Test("A morning quiet occurrence moves to the same day's quiet-hours end")
+    func quietHoursMorningShift() throws {
+        let now = try makeDate(day: 22, hour: 5)
+
+        let planned = plan(
+            now: now,
+            hasLoggedToday: false,
+            preferences: preferences(
+                daily: true,
+                reminderTimes: [6 * 60],
+                quietHours: true
+            )
+        )
+
+        let notification = try #require(planned.first)
+        #expect(notification.fireDate == (try makeDate(day: 22, hour: 7)))
+    }
+
+    @Test("A reminder exactly at the quiet-hours end is not shifted")
+    func quietHoursEndIsAllowed() throws {
+        let now = try makeDate(day: 22, hour: 5)
+
+        let planned = plan(
+            now: now,
+            hasLoggedToday: false,
+            preferences: preferences(
+                daily: true,
+                reminderTimes: [7 * 60],
+                quietHours: true
+            )
+        )
+
+        let notification = try #require(planned.first)
+        #expect(notification.fireDate == (try makeDate(day: 22, hour: 7)))
+    }
+
+    @Test("Overlapping quiet shifts produce one notification")
+    func quietShiftDeduplicates() throws {
+        let now = try makeDate(day: 22, hour: 20)
+
+        let planned = plan(
+            now: now,
+            hasLoggedToday: false,
+            preferences: preferences(
+                daily: true,
+                reminderTimes: [23 * 60, 23 * 60 + 30],
+                dailyCap: 3,
+                quietHours: true
+            )
+        )
+
+        #expect(planned.count == 1)
+        #expect(planned.first?.identifier == "manoti.reminder.1380")
+        #expect(planned.first?.fireDate == (try makeDate(day: 23, hour: 7)))
+    }
+
+    @Test("The daily cap keeps the next occurrences in time order")
+    func dailyCap() throws {
+        let now = try makeDate(day: 22, hour: 7)
+        let times = [
+            NotificationSchedule.morningMinutes,
+            NotificationSchedule.noonMinutes,
+            NotificationSchedule.eveningMinutes,
+        ]
+
+        let planned = plan(
+            now: now,
+            hasLoggedToday: false,
+            preferences: preferences(daily: true, reminderTimes: times, dailyCap: 2)
+        )
+
+        #expect(
+            planned.map(\.identifier) == [
+                "manoti.reminder.480",
+                "manoti.reminder.720",
+            ])
+    }
+
+    @Test("The daily cap uses today's upcoming check rather than a stale earlier time")
+    func dailyCapUsesNextOccurrence() throws {
+        let now = try makeDate(day: 22, hour: 10)
+        let times = [
+            NotificationSchedule.morningMinutes,
+            NotificationSchedule.noonMinutes,
+            NotificationSchedule.eveningMinutes,
+        ]
+
+        let planned = plan(
+            now: now,
+            hasLoggedToday: false,
+            preferences: preferences(daily: true, reminderTimes: times, dailyCap: 1)
+        )
+
+        #expect(planned.map(\.identifier) == ["manoti.reminder.720"])
+        #expect(planned.first?.fireDate == (try makeDate(day: 22, hour: 12)))
+    }
+
+    @Test("Review and unreadable conditions combine into one digest body")
+    func combinedDigest() throws {
+        let now = try makeDate(day: 22, hour: 12)
+
+        let planned = plan(
+            now: now,
+            inboxCount: 3,
+            unreadableCount: 1,
+            preferences: preferences(inbox: true)
+        )
+
+        let notification = try #require(planned.first)
+        #expect(notification.body == "3 transactions to review and 1 unreadable message.")
+        #expect(notification.title == "Inbox needs review")
+        #expect(notification.route == ManotiNotificationRoute.inbox)
+    }
+
+    @Test("A singular combined digest reads naturally")
+    func combinedDigestSingular() throws {
+        let now = try makeDate(day: 22, hour: 12)
+
+        let planned = plan(
+            now: now,
+            inboxCount: 1,
+            unreadableCount: 1,
+            preferences: preferences(inbox: true)
+        )
+
+        #expect(planned.first?.body == "1 transaction to review and 1 unreadable message.")
+    }
+
+    @Test("A routine check with nothing to report schedules nothing")
+    func emptyRoutineSkips() throws {
+        let now = try makeDate(day: 22, hour: 12)
+
+        #expect(
+            plan(
+                now: now,
+                hasLoggedToday: true,
+                inboxCount: 0,
+                unreadableCount: 0,
+                preferences: preferences(daily: true, inbox: true)
+            ).isEmpty
+        )
+    }
+
+    // MARK: - Phase 4 privacy and delivery
+
+    private func deliveryEntry(
+        payee: String,
+        amount: Int64 = 5_000,
+        status: LedgerEntryStatus = .confirmed,
+        createdAt: Date
+    ) -> NotificationEntry {
+        NotificationEntry(
+            entryID: UUID(),
+            kind: .expense,
+            status: status,
+            amountMinor: amount,
+            currencyCode: "KES",
+            payee: payee,
+            occurredAt: createdAt,
+            createdAt: createdAt,
+            isLargeEligible: true
+        )
+    }
+
+    @Test("Private transaction text hides merchant and amount")
+    func privateTransactionText() throws {
+        let now = try makeDate(day: 22, hour: 12)
+        let planned = try #require(
+            plan(
+                now: now,
+                transactionEntries: [largeEntry(payee: "Cafe")],
+                preferences: preferences(deliveryMode: .individual, privacy: .`private`)
+            ).first
+        )
+
+        #expect(planned.body == "A transaction was recorded. Open Manoti to review it.")
+        #expect(!planned.body.contains("Cafe"))
+        #expect(!planned.body.contains("KES"))
+    }
+
+    @Test("Merchant-only transaction text shows the merchant but not the amount")
+    func merchantOnlyTransactionText() throws {
+        let now = try makeDate(day: 22, hour: 12)
+        let planned = try #require(
+            plan(
+                now: now,
+                transactionEntries: [largeEntry(payee: "Cafe")],
+                preferences: preferences(deliveryMode: .individual, privacy: .merchantOnly)
+            ).first
+        )
+
+        #expect(planned.body.contains("Cafe"))
+        #expect(!planned.body.contains("KES"))
+    }
+
+    @Test("Full transaction text shows the merchant and amount")
+    func fullTransactionText() throws {
+        let now = try makeDate(day: 22, hour: 12)
+        let planned = try #require(
+            plan(
+                now: now,
+                transactionEntries: [largeEntry(payee: "Cafe")],
+                preferences: preferences(deliveryMode: .individual, privacy: .full)
+            ).first
+        )
+
+        #expect(planned.body.contains("Cafe"))
+        #expect(planned.body.contains("KES"))
+    }
+
+    @Test("Privacy levels apply to review alerts")
+    func privacyReviewMatrix() throws {
+        let now = try makeDate(day: 22, hour: 12)
+        let entry = largeEntry(payee: "Cafe", status: .needsReview)
+
+        let privateText = try #require(
+            plan(
+                now: now,
+                transactionEntries: [entry],
+                preferences: preferences(review: true, privacy: .`private`)
+            ).first
+        )
+        let merchantText = try #require(
+            plan(
+                now: now,
+                transactionEntries: [entry],
+                preferences: preferences(review: true, privacy: .merchantOnly)
+            ).first
+        )
+        let fullText = try #require(
+            plan(
+                now: now,
+                transactionEntries: [entry],
+                preferences: preferences(review: true, privacy: .full)
+            ).first
+        )
+
+        #expect(privateText.body == "A transaction needs review. Open Manoti to check it.")
+        #expect(!privateText.body.contains("Cafe"))
+        #expect(!privateText.body.contains("KES"))
+        #expect(merchantText.body.contains("Cafe"))
+        #expect(!merchantText.body.contains("KES"))
+        #expect(fullText.body.contains("Cafe"))
+        #expect(fullText.body.contains("KES"))
+    }
+
+    @Test("Privacy levels apply to large-transaction alerts")
+    func privacyLargeMatrix() throws {
+        let now = try makeDate(day: 22, hour: 12)
+        let entry = largeEntry(payee: "Furniture")
+
+        let privateText = try #require(
+            plan(
+                now: now,
+                transactionEntries: [entry],
+                preferences: preferences(large: true, privacy: .`private`, thresholdMinor: 1_000)
+            ).first
+        )
+        let merchantText = try #require(
+            plan(
+                now: now,
+                transactionEntries: [entry],
+                preferences: preferences(large: true, privacy: .merchantOnly, thresholdMinor: 1_000)
+            ).first
+        )
+        let fullText = try #require(
+            plan(
+                now: now,
+                transactionEntries: [entry],
+                preferences: preferences(large: true, privacy: .full, thresholdMinor: 1_000)
+            ).first
+        )
+
+        #expect(privateText.body == "A large transaction was recorded. Open Manoti to review it.")
+        #expect(!privateText.body.contains("Furniture"))
+        #expect(!privateText.body.contains("KES"))
+        #expect(merchantText.body.contains("Furniture"))
+        #expect(!merchantText.body.contains("KES"))
+        #expect(fullText.body.contains("Furniture"))
+        #expect(fullText.body.contains("KES"))
+    }
+
+    @Test("Privacy levels apply to budget alerts")
+    func privacyBudgetMatrix() throws {
+        let now = try makeDate(day: 22, hour: 12)
+        let row = try budgetRow(name: "Food", spent: 8_000)
+
+        let privateText = try #require(
+            plan(now: now, budgetRows: [row], preferences: preferences(budget: true, privacy: .`private`))
+                .first
+        )
+        let merchantText = try #require(
+            plan(
+                now: now,
+                budgetRows: [row],
+                preferences: preferences(budget: true, privacy: .merchantOnly)
+            ).first
+        )
+        let fullText = try #require(
+            plan(now: now, budgetRows: [row], preferences: preferences(budget: true, privacy: .full))
+                .first
+        )
+
+        #expect(privateText.body == "You've used 80% of a budget.")
+        #expect(!privateText.body.contains("Food"))
+        #expect(!privateText.body.contains("KES"))
+        #expect(merchantText.body == "You've used 80% of Food.")
+        #expect(!merchantText.body.contains("KES"))
+        #expect(fullText.body.contains("Food"))
+        #expect(fullText.body.contains("KES"))
+    }
+
+    @Test("Privacy levels apply to the transaction digest")
+    func privacyDigestMatrix() throws {
+        let now = try makeDate(day: 22, hour: 12)
+        let entries = [
+            deliveryEntry(payee: "Cafe", createdAt: now.addingTimeInterval(-2)),
+            deliveryEntry(payee: "Shop", createdAt: now.addingTimeInterval(-1)),
+        ]
+
+        let privateText = try #require(
+            plan(
+                now: now,
+                transactionEntries: entries,
+                preferences: preferences(deliveryMode: .digest, privacy: .`private`)
+            ).first
+        )
+        let merchantText = try #require(
+            plan(
+                now: now,
+                transactionEntries: entries,
+                preferences: preferences(deliveryMode: .digest, privacy: .merchantOnly)
+            ).first
+        )
+        let fullText = try #require(
+            plan(
+                now: now,
+                transactionEntries: entries,
+                preferences: preferences(deliveryMode: .digest, privacy: .full)
+            ).first
+        )
+
+        #expect(privateText.body == "2 transactions recorded.")
+        #expect(!privateText.body.contains("Cafe"))
+        #expect(!privateText.body.contains("KES"))
+        #expect(merchantText.body.contains("2 transactions recorded"))
+        #expect(merchantText.body.contains("Cafe"))
+        #expect(!merchantText.body.contains("KES"))
+        #expect(fullText.body.contains("2 transactions recorded"))
+        #expect(fullText.body.contains("Cafe"))
+        #expect(fullText.body.contains("KES"))
+    }
+
+    @Test("Delivery mode off schedules no ordinary transaction alert")
+    func deliveryOff() throws {
+        let now = try makeDate(day: 22, hour: 12)
+
+        #expect(
+            plan(
+                now: now,
+                transactionEntries: [deliveryEntry(payee: "Cafe", createdAt: now)],
+                preferences: preferences(deliveryMode: .off)
+            ).isEmpty
+        )
+    }
+
+    @Test("Individual delivery schedules one alert per entry")
+    func deliveryIndividual() throws {
+        let now = try makeDate(day: 22, hour: 12)
+        let entry = deliveryEntry(payee: "Cafe", createdAt: now)
+
+        let planned = plan(
+            now: now,
+            transactionEntries: [entry],
+            preferences: preferences(deliveryMode: .individual)
+        )
+
+        #expect(planned.count == 1)
+        #expect(planned.first?.kind == .everyTransaction)
+        #expect(planned.first?.identifier == "manoti.tx.each.\(entry.entryID.uuidString)")
+    }
+
+    @Test("Digest delivery schedules one summary instead of individual alerts")
+    func deliveryDigest() throws {
+        let now = try makeDate(day: 22, hour: 12)
+        let entries = [
+            deliveryEntry(payee: "Cafe", createdAt: now.addingTimeInterval(-2)),
+            deliveryEntry(payee: "Shop", createdAt: now.addingTimeInterval(-1)),
+        ]
+
+        let planned = plan(
+            now: now,
+            transactionEntries: entries,
+            preferences: preferences(deliveryMode: .digest)
+        )
+
+        #expect(planned.count == 1)
+        #expect(planned.first?.kind == .transactionDigest)
+        #expect(planned.first?.identifier == NotificationPlanner.digestIdentifier)
+        #expect(planned.first?.body.contains("2 transactions recorded") == true)
+        #expect(planned.first?.route == ManotiNotificationRoute.home)
+        #expect(planned.first?.digestEntryIDs.count == 2)
+    }
+
+    @Test("Digest requires at least one reminder time")
+    func digestNeedsReminderTime() throws {
+        let now = try makeDate(day: 22, hour: 12)
+
+        #expect(
+            plan(
+                now: now,
+                transactionEntries: [deliveryEntry(payee: "Cafe", createdAt: now)],
+                preferences: preferences(deliveryMode: .digest, reminderTimes: [])
+            ).isEmpty
+        )
+    }
+
+    @Test("The individual daily cap overflows into one digest")
+    func individualCapOverflow() throws {
+        let now = try makeDate(day: 22, hour: 12)
+        let entries = (0..<5).map { index in
+            deliveryEntry(
+                payee: "Shop \(index)",
+                createdAt: now.addingTimeInterval(TimeInterval(index - 5))
+            )
+        }
+
+        let planned = plan(
+            now: now,
+            transactionEntries: entries,
+            preferences: preferences(deliveryMode: .individual, transactionDailyCap: 3)
+        )
+        let individual = planned.filter { $0.kind == .everyTransaction }
+        let digest = try #require(planned.first { $0.kind == .transactionDigest })
+
+        #expect(individual.count == 3)
+        #expect(digest.digestEntryIDs.count == 2)
+        #expect(digest.body.contains("2 transactions recorded"))
+    }
+
+    @Test("An entry already reserved by a digest is never also sent individually")
+    func digestReservationWins() throws {
+        let now = try makeDate(day: 22, hour: 12)
+        let entry = deliveryEntry(payee: "Cafe", createdAt: now)
+
+        let planned = plan(
+            now: now,
+            transactionEntries: [entry],
+            digestEntries: [entry],
+            preferences: preferences(deliveryMode: .individual)
+        )
+
+        #expect(planned.count == 1)
+        #expect(planned.first?.kind == .transactionDigest)
+        #expect(planned.first?.digestEntryIDs == [entry.entryID])
+    }
+
+    @Test("Nothing logged is reported only when it applies")
+    func nothingLoggedOnlyWhenApplicable() throws {
+        let now = try makeDate(day: 22, hour: 12)
+
+        let planned = plan(
+            now: now,
+            hasLoggedToday: false,
+            inboxCount: 0,
+            unreadableCount: 0,
+            preferences: preferences(daily: true, inbox: true)
+        )
+
+        let notification = try #require(planned.first)
+        #expect(notification.title == "Nothing logged today")
+        #expect(notification.body == "Add today's spending in Manoti.")
+
+        #expect(
+            plan(
+                now: now,
+                hasLoggedToday: true,
+                inboxCount: 0,
+                unreadableCount: 0,
+                preferences: preferences(inbox: true)
+            ).isEmpty
+        )
     }
 }

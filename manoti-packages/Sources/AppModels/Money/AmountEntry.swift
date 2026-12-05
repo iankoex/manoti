@@ -25,7 +25,7 @@ nonisolated public enum AmountEntry {
                 } else {
                     integer.append(character)
                 }
-            } else if (character == "." || character == ","), exponent > 0, !sawSeparator {
+            } else if character == "." || character == ",", exponent > 0, !sawSeparator {
                 sawSeparator = true
             }
         }
@@ -41,5 +41,41 @@ nonisolated public enum AmountEntry {
         }
 
         return result
+    }
+
+    /// Inserts thousands separators into already-sanitised amount text for display.
+    ///
+    /// The stored value stays ungrouped so parsing and arithmetic never see separators.
+    /// The decimal point is always `.`, matching what the amount fields accept.
+    public static func groupedText(_ text: String) -> String {
+        guard !text.isEmpty else {
+            return ""
+        }
+
+        var sign = ""
+        var body = text
+
+        if body.hasPrefix("-") || body.hasPrefix("\u{2212}") {
+            sign = String(body.removeFirst())
+        }
+
+        let parts = body.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        let integer = String(parts.first ?? "")
+        let fraction = parts.count > 1 ? "." + parts[1] : ""
+
+        guard integer.count > 3 else {
+            return sign + integer + fraction
+        }
+
+        var groups: [String] = []
+        var remaining = integer[...]
+
+        while remaining.count > 3 {
+            groups.insert(String(remaining.suffix(3)), at: 0)
+            remaining = remaining.dropLast(3)
+        }
+
+        groups.insert(String(remaining), at: 0)
+        return sign + groups.joined(separator: ",") + fraction
     }
 }

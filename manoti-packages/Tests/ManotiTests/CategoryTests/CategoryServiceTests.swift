@@ -190,6 +190,27 @@ struct CategoryServiceTests {
         #expect(try service.fetchCategories().filter { $0.name == "Lunch" }.count == 2)
     }
 
+    @Test("Group names are unique across active and archived groups")
+    func duplicateGroupNames() throws {
+        let context = try makeContext()
+        let service = CategoryService(context: context)
+        let created = try service.createGroup(name: "Trips", symbolName: "airplane", colorHex: "#FF9500")
+
+        #expect(throws: CategoryError.duplicateGroupName) {
+            try service.createGroup(name: " trips ")
+        }
+
+        try service.updateGroup(created, name: "Travel", symbolName: "airplane", colorHex: "#FF9500", isArchived: true)
+        #expect(throws: CategoryError.duplicateGroupName) {
+            try service.createGroup(name: "TRAVEL")
+        }
+
+        try service.updateGroup(
+            created, name: "Shared trip", symbolName: "airplane", colorHex: "#FF9500", isArchived: false)
+        #expect(created.name == "Shared trip")
+        #expect(!created.isArchived)
+    }
+
     @Test("Empty names are rejected")
     func emptyName() throws {
         let context = try makeContext()

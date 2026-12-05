@@ -237,10 +237,7 @@ nonisolated public struct MaintenancePipeline {
 
         var linked = 0
 
-        for leg in legs {
-            guard leg.transfer == nil else {
-                continue
-            }
+        for leg in legs where leg.transfer == nil {
 
             let oppositeKind: LedgerEntryKind = leg.kind == .transferOut ? .transferIn : .transferOut
             let legRefs = Set(

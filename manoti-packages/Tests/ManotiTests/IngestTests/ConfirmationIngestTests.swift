@@ -17,6 +17,8 @@ struct ConfirmationIngestTests {
         "UKP6H2TUYY Confirmed. Ksh280.00 sent to Family Bank Pesa Pap for account 2829646 on 25/11/26 at 5:58 PM New M-PESA balance is Ksh260.68. Transaction cost, Ksh5.00.Amount you can transact within the day is 497,486.00. See all your balances now https://saf.cx/kWQpy"
     private let receipt =
         "Confirmed. Payment of Ksh. 280.00 to TABISCARE PHARMACY(2829646) has been received. Ref: UKP6H2TUYY on 25-11-2026 17:58Hrs."
+    private let unfamiliarReceipt =
+        "Dear customer, KES 280.00 was paid to TABISCARE PHARMACY on 25-11-2026 at 17:58. Thank you."
 
     private struct Services {
         let accounts: AccountService
@@ -49,6 +51,21 @@ struct ConfirmationIngestTests {
         try services.accounts.addIdentifier(value: "M-PESA", type: .sender, to: account)
         try services.accounts.addIdentifier(value: "254700000000", type: .phone, to: account)
         return account
+    }
+
+    private func bankAccount(_ services: Services) throws -> Account {
+        let account = try services.accounts.create(name: "Bank", kind: .bank)
+        try services.accounts.addIdentifier(value: "FAMILY BANK", type: .sender, to: account)
+        return account
+    }
+
+    private func unreadable(_ text: String, sender: String) -> UnparsedMessage {
+        UnparsedMessage(
+            rawText: text,
+            sender: sender,
+            receivedAt: Date(),
+            reason: "Could not read this message."
+        )
     }
 
     private func entries(_ services: Services) throws -> [LedgerEntry] {
@@ -200,5 +217,101 @@ struct ConfirmationIngestTests {
         #expect(all.count == 2)
         #expect(all.contains { $0.payee == "Family Bank Pesa Pap" })
         #expect(all.contains { $0.payee == "TABISCARE PHARMACY" })
+    }
+
+    @Test("The partial parser extracts the amount, date and merchant")
+    func partialParserFields() throws {
+        let message = try #require(
+            PartialReceiptParser.parse(
+                text: unfamiliarReceipt,
+                sender: "FAMILY BANK",
+                receivedAt: Date()
+            )
+        )
+
+        #expect(message.amountMinor == 28_000)
+        #expect(message.currencyCode == "KES")
+        #expect(message.payee == "TABISCARE PHARMACY")
+        #expect(message.dateFromMessage)
+    }
+
+    @Test("The partial parser ignores an amount introduced as a fee")
+    func partialParserSkipsFeeAmount() throws {
+        let text =
+            "Transaction cost KES 5.00. KES 280.00 was paid to TABISCARE PHARMACY on 25-11-2026 at 17:58."
+        let message = try #require(
+            PartialReceiptParser.parse(text: text, sender: "FAMILY BANK", receivedAt: Date())
+        )
+
+        #expect(message.amountMinor == 28_000)
+        #expect(message.payee == "TABISCARE PHARMACY")
+    }
+
+    @Test("The partial parser refuses a message without a date")
+    func partialParserRequiresDate() {
+        let text = "KES 280.00 was paid to TABISCARE PHARMACY. Thank you."
+
+        #expect(
+            PartialReceiptParser.parse(text: text, sender: "FAMILY BANK", receivedAt: Date()) == nil
+        )
+    }
+
+    @Test("Retry links an unrecognised bank receipt to the one matching M-PESA expense")
+    func retryLinksUnrecognisedReceipt() throws {
+        let services = try makeServices()
+        let mobile = try mobileAccount(services)
+        _ = try bankAccount(services)
+
+        _ = try services.ingest.ingest(text: paybill, sender: "M-PESA")
+        let message = unreadable(unfamiliarReceipt, sender: "FAMILY BANK")
+        services.context.insert(message)
+        try services.context.save()
+
+        let outcome = try services.inbox.retry(message)
+
+        #expect(outcome.status == .duplicate)
+        let all = try entries(services)
+        #expect(all.count == 1)
+        let entry = try #require(all.first)
+        #expect(entry.payee == "TABISCARE PHARMACY")
+        #expect(entry.account?.id == mobile.id)
+        #expect(try services.inbox.unparsed().isEmpty)
+    }
+
+    @Test("Retry does not guess when two M-PESA expenses match the amount and time")
+    func retryLeavesAmbiguousReceiptUnreadable() throws {
+        let services = try makeServices()
+        _ = try mobileAccount(services)
+        _ = try bankAccount(services)
+
+        _ = try services.ingest.ingest(text: paybill, sender: "M-PESA")
+        let secondPaybill = paybill.replacingOccurrences(of: "UKP6H2TUYY", with: "UKP6H2TUYZ")
+        _ = try services.ingest.ingest(text: secondPaybill, sender: "M-PESA")
+
+        let message = unreadable(unfamiliarReceipt, sender: "FAMILY BANK")
+        services.context.insert(message)
+        try services.context.save()
+
+        let outcome = try services.inbox.retry(message)
+
+        #expect(outcome.status == .unrecognised)
+        #expect(try entries(services).count == 2)
+        #expect(try services.context.fetchCount(FetchDescriptor<UnparsedMessage>()) == 1)
+    }
+
+    @Test("Retry does not use the fallback for a sender that is not a known bank")
+    func retryRequiresKnownBankSender() throws {
+        let services = try makeServices()
+        _ = try mobileAccount(services)
+
+        _ = try services.ingest.ingest(text: paybill, sender: "M-PESA")
+        let message = unreadable(unfamiliarReceipt, sender: "SOME OTHER SENDER")
+        services.context.insert(message)
+        try services.context.save()
+
+        let outcome = try services.inbox.retry(message)
+
+        #expect(outcome.status == .unrecognised)
+        #expect(try services.inbox.unparsed().count == 1)
     }
 }

@@ -43,7 +43,8 @@ public struct LedgerEntryEditorView: View {
                     }
                 }
                 .task {
-                    state.reload(accountService: accountService, categoryService: categoryService, tagService: tagService)
+                    state.reload(
+                        accountService: accountService, categoryService: categoryService, tagService: tagService)
                 }
                 .confirmationDialog(
                     "Turn this entry into a transfer?",

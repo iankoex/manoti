@@ -15,6 +15,13 @@ import UserNotifications
 final class AppRoot {
     struct Dependencies {
         let container: ModelContainer
+        /// A separate, CloudKit-disabled store for workspaces. It is intentionally not the
+        /// personal container and is never part of the app's backup or export.
+        let workspaceContainer: ModelContainer
+        let workspaceService: WorkspaceService
+        let workspaceIdentityStore: WorkspaceIdentityStore
+        let sharingTransport: CloudKitSharingTransport
+        let sharingCentreService: SharingCentreService
         let appService: AppService
         let privacyService: PrivacyService
         let notificationService: NotificationService
@@ -101,8 +108,25 @@ final class AppRoot {
         // Set before the scene becomes active so foreground alerts are not dropped.
         UNUserNotificationCenter.current().delegate = ManotiNotificationDelegate.shared
 
+        let workspaceContainer = Self.makeWorkspaceContainer(fallback: container)
+        let workspaceService = WorkspaceService(context: workspaceContainer.mainContext)
+        let workspaceIdentityStore = WorkspaceIdentityStore()
+        let sharingTransport = CloudKitSharingTransport()
+        let sharingCentreService = SharingCentreService(
+            workspaceService: workspaceService,
+            identityStore: workspaceIdentityStore,
+            transport: sharingTransport,
+            context: workspaceContainer.mainContext
+        )
+        SharingRuntime.shared.configure(sharingCentreService)
+
         dependencies = Dependencies(
             container: container,
+            workspaceContainer: workspaceContainer,
+            workspaceService: workspaceService,
+            workspaceIdentityStore: workspaceIdentityStore,
+            sharingTransport: sharingTransport,
+            sharingCentreService: sharingCentreService,
             appService: appService,
             privacyService: PrivacyService(
                 appService: appService,
@@ -132,5 +156,29 @@ final class AppRoot {
             rulesUpdateNotice: rulesUpdateNotice
         )
         failureMessage = nil
+    }
+
+    /// Opens the workspace store with CloudKit disabled. If the on-disk store cannot be
+    /// opened, fall back to an in-memory store so app startup never depends on it.
+    private static func makeWorkspaceContainer(fallback: ModelContainer) -> ModelContainer {
+        do {
+            return try WorkspaceStore.makeContainer()
+        } catch {
+            logger.error(
+                "Workspace store could not be opened: \(error.localizedDescription, privacy: .public). Falling back to memory."
+            )
+        }
+
+        do {
+            return try WorkspaceStore.makeContainer(inMemory: true)
+        } catch {
+            // The in-memory configuration performs no file I/O. Reaching this point means the
+            // process cannot allocate SwiftData storage at all, so keep the app usable and
+            // let the Sharing screens surface their own empty/error state.
+            logger.fault(
+                "Workspace in-memory store could not be opened: \(error.localizedDescription, privacy: .public)"
+            )
+            return fallback
+        }
     }
 }

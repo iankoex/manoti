@@ -115,7 +115,10 @@ struct TagServiceTests {
             kind: .expense,
             amountMinor: 20_000,
             account: kes,
-            lines: [LedgerLineInput(amountMinor: 20_000, category: makeCategory("Travel", in: fixtures.context), tags: [tag])],
+            lines: [
+                LedgerLineInput(
+                    amountMinor: 20_000, category: makeCategory("Travel", in: fixtures.context), tags: [tag])
+            ],
             occurredAt: date
         )
 

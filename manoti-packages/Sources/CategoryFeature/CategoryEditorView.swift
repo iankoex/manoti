@@ -1,6 +1,6 @@
 //
 //  CategoryEditorView.swift
-//  SettingsFeature
+//  CategoryFeature
 //
 
 import AppModels
@@ -9,30 +9,48 @@ import Modifiers
 import SwiftUI
 
 /// Sheet for adding or editing one spending category.
-struct CategoryEditorView: View {
+///
+/// Shared by Settings and the entry form's category picker so both offer the same fields,
+/// grouping and appearance controls.
+public struct CategoryEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(CategoryService.self) private var categoryService
 
     @Bindable private var state: CategoryEditorState
     @State private var errorMessage: String?
 
-    init(
+    /// A category's type is chosen when it is created. The picker also locks the type to
+    /// the entry it is filing, so a category can never be created for the wrong direction.
+    private let kindIsLocked: Bool
+
+    /// Fixed status is chosen when a category is created and preserved afterwards.
+    private let fixedIsLocked: Bool
+
+    private let onSave: ((SpendingCategory) -> Void)?
+
+    public init(
         category: SpendingCategory?,
         groups: [CategoryGroup],
         categories: [SpendingCategory],
-        displayCurrency: Currency
+        displayCurrency: Currency,
+        lockedKind: CategoryKind? = nil,
+        onSave: ((SpendingCategory) -> Void)? = nil
     ) {
+        self.kindIsLocked = category != nil || lockedKind != nil
+        self.fixedIsLocked = category != nil
+        self.onSave = onSave
         _state = Bindable(
             CategoryEditorState(
                 category: category,
                 groups: groups,
                 categories: categories,
-                displayCurrency: displayCurrency
+                displayCurrency: displayCurrency,
+                initialKind: lockedKind ?? .expense
             )
         )
     }
 
-    var body: some View {
+    public var body: some View {
         NavigationStack {
             Form {
                 detailsSection
@@ -78,7 +96,13 @@ struct CategoryEditorView: View {
             } else {
                 Picker("Group", selection: $state.groupID) {
                     ForEach(state.groups) { group in
-                        Text(group.name).tag(Optional(group.id))
+                        Label {
+                            Text(group.name)
+                        } icon: {
+                            Image(systemName: group.symbolName)
+                                .foregroundStyle(ManotiColor.forHex(group.colorHex))
+                        }
+                        .tag(Optional(group.id))
                     }
                 }
             }
@@ -95,6 +119,7 @@ struct CategoryEditorView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .accessibilityLabel("Use for")
+                .disabled(kindIsLocked)
             }
         } footer: {
             VStack(alignment: .leading, spacing: ManotiSpacing.small) {
@@ -107,37 +132,31 @@ struct CategoryEditorView: View {
                 }
 
                 Text("A category name must be unique within its group.")
+
+                if kindIsLocked, state.isNew {
+                    Text("Type matches the entry you're filing.")
+                } else if kindIsLocked, !state.isNew {
+                    Text("Type is set when a category is created and can't be changed.")
+                }
             }
         }
     }
 
     private var appearanceSection: some View {
         Section("Appearance") {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 5), spacing: 10) {
-                ForEach(ManotiPalette.categoryColours, id: \.self) { hex in
-                    ColourSwatch(hex: hex, isSelected: isSelectedColour(hex))
-                        .onTapGesture { state.colorHex = hex }
-                }
-            }
-            .padding(.vertical, 4)
-
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: 10) {
-                ForEach(ManotiPalette.categorySymbols, id: \.self) { symbol in
-                    SymbolSwatch(
-                        symbol: symbol,
-                        hex: state.colorHex,
-                        isSelected: state.symbolName == symbol
-                    )
-                    .onTapGesture { state.symbolName = symbol }
-                }
-            }
-            .padding(.vertical, 4)
+            ManotiAppearancePicker(
+                colorHex: $state.colorHex,
+                symbolName: $state.symbolName,
+                colours: ManotiPalette.categoryColours,
+                symbols: ManotiPalette.categorySymbols
+            )
         }
     }
 
     private var budgetSection: some View {
         Section {
-            Toggle("Fixed expense", isOn: $state.isFixed)
+            Toggle(fixedLabel, isOn: $state.isFixed)
+                .disabled(fixedIsLocked)
 
             LabeledContent("Monthly default") {
                 HStack(spacing: ManotiSpacing.small) {
@@ -154,9 +173,15 @@ struct CategoryEditorView: View {
 
             TextField("Keywords", text: $state.keywords)
         } footer: {
-            Text(
-                "The monthly default is optional. Keywords are separated by commas and matched case-insensitively when suggesting a category."
-            )
+            VStack(alignment: .leading, spacing: ManotiSpacing.small) {
+                Text(
+                    "The monthly default is optional. Keywords are separated by commas and matched case-insensitively when suggesting a category."
+                )
+
+                if fixedIsLocked {
+                    Text("Fixed status is set when a category is created and can't be changed.")
+                }
+            }
             .font(.caption)
             .foregroundStyle(.secondary)
         }
@@ -170,61 +195,19 @@ struct CategoryEditorView: View {
         }
     }
 
+    private var fixedLabel: String {
+        state.kind == .income ? "Fixed income" : "Fixed expense"
+    }
+
     private func save() {
         do {
-            try state.save(using: categoryService)
+            let saved = try state.save(using: categoryService)
+            onSave?(saved)
             dismiss()
         } catch CategoryEditorState.ValidationError.invalid {
             errorMessage = state.validationMessage ?? "Check the category details and try again."
         } catch {
             errorMessage = error.localizedDescription
         }
-    }
-
-    private func isSelectedColour(_ hex: String) -> Bool {
-        let current = state.colorHex.hasPrefix("#") ? String(state.colorHex.dropFirst()) : state.colorHex
-        let candidate = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
-        return current.caseInsensitiveCompare(candidate) == .orderedSame
-    }
-}
-
-private struct ColourSwatch: View {
-    let hex: String
-    let isSelected: Bool
-
-    var body: some View {
-        Circle()
-            .fill(ManotiColor.forHex(hex))
-            .frame(width: 28, height: 28)
-            .overlay {
-                Circle()
-                    .strokeBorder(.primary, lineWidth: isSelected ? 2 : 0)
-                    .padding(-3)
-            }
-            .accessibilityLabel(hex)
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-private struct SymbolSwatch: View {
-    let symbol: String
-    let hex: String
-    let isSelected: Bool
-
-    var body: some View {
-        Image(systemName: symbol)
-            .font(.subheadline)
-            .foregroundStyle(ManotiColor.forHex(hex))
-            .frame(width: 34, height: 34)
-            .background(
-                ManotiColor.forHex(hex).opacity(isSelected ? 0.22 : 0.08),
-                in: .rect(cornerRadius: 8)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(ManotiColor.forHex(hex), lineWidth: isSelected ? 2 : 0)
-            }
-            .accessibilityLabel(symbol)
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

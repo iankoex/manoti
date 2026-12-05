@@ -154,6 +154,73 @@ public final class TransferService: Loggable {
         return transfer
     }
 
+    public func update(
+        _ transfer: Transfer,
+        from: Account,
+        to: Account,
+        amountOutMinor: Int64,
+        amountInMinor: Int64?,
+        feeMinor: Int64,
+        occurredAt: Date,
+        note: String
+    ) throws {
+        guard let outLeg = transfer.outTransaction, let inLeg = transfer.inTransaction else {
+            throw TransferError.unsupportedEntry
+        }
+        guard from.id != to.id else { throw TransferError.sameAccount }
+        guard amountOutMinor > 0, feeMinor >= 0 else { throw TransferError.invalidAmount }
+        guard !from.isArchived, !to.isArchived else { throw TransferError.archivedAccount }
+
+        let resolvedAmountIn: Int64
+        if from.currency == to.currency {
+            resolvedAmountIn = amountInMinor ?? amountOutMinor
+            guard resolvedAmountIn == amountOutMinor else { throw TransferError.amountMismatch }
+        } else {
+            guard let amountInMinor, amountInMinor > 0 else { throw TransferError.amountInRequired }
+            resolvedAmountIn = amountInMinor
+        }
+
+        let balanceAnchorChanged =
+            outLeg.account?.id != from.id || inLeg.account?.id != to.id
+            || outLeg.amountMinor != amountOutMinor || inLeg.amountMinor != resolvedAmountIn
+            || outLeg.feeMinor != feeMinor || outLeg.occurredAt != occurredAt
+
+        removeCapturedRate(for: transfer)
+        transfer.fromAccount = from
+        transfer.toAccount = to
+        transfer.occurredAt = occurredAt
+        transfer.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        outLeg.account = from
+        outLeg.amountMinor = amountOutMinor
+        outLeg.feeMinor = feeMinor
+        outLeg.currencyCode = from.currencyCode
+        outLeg.occurredAt = occurredAt
+        outLeg.note = transfer.note
+        outLeg.status = .confirmed
+
+        inLeg.account = to
+        inLeg.amountMinor = resolvedAmountIn
+        inLeg.feeMinor = 0
+        inLeg.currencyCode = to.currencyCode
+        inLeg.occurredAt = occurredAt
+        inLeg.note = transfer.note
+        inLeg.status = .confirmed
+
+        if balanceAnchorChanged {
+            outLeg.balanceAfterMinor = nil
+            inLeg.balanceAfterMinor = nil
+        }
+
+        if from.currency != to.currency {
+            recordRate(
+                from: from, to: to, amountOutMinor: amountOutMinor, amountInMinor: resolvedAmountIn, at: occurredAt)
+        }
+
+        try context.save()
+        ManotiNotifications.postDataChanged()
+    }
+
     /// Turns an existing entry into one leg of a transfer and creates the other.
     ///
     /// The message-derived entry keeps its id, raw text, references and dedupe hash. An

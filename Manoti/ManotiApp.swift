@@ -44,6 +44,9 @@ struct ManotiApp: App {
                     .environment(dependencies.widgetSnapshotService)
                     .environment(dependencies.savingsService)
                     .environment(dependencies.maintenanceService)
+                    .environment(dependencies.workspaceService)
+                    .environment(dependencies.workspaceIdentityStore)
+                    .environment(dependencies.sharingCentreService)
                     .modelContainer(dependencies.container)
             } else {
                 StartupFailureView(message: root.failureMessage ?? "The local store could not be opened.")

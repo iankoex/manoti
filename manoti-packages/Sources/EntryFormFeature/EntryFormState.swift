@@ -157,10 +157,9 @@ public final class EntryFormState {
         var all = categories
         // Keep an archived or otherwise unlisted current category selectable, so a save
         // with no interaction never silently clears categorisation.
-        for category in entry?.orderedLines.compactMap(\.category) ?? [] {
-            if !all.contains(where: { $0.id == category.id }) {
-                all.append(category)
-            }
+        for category in entry?.orderedLines.compactMap(\.category) ?? []
+        where !all.contains(where: { $0.id == category.id }) {
+            all.append(category)
         }
 
         if let pinnedCategory, !all.contains(where: { $0.id == pinnedCategory.id }) {
@@ -195,6 +194,18 @@ public final class EntryFormState {
             categories: groups.flatMap(\.visibleCategories),
             tags: tags
         )
+    }
+
+    public func registerCategory(_ category: SpendingCategory) {
+        if let index = categories.firstIndex(where: { $0.id == category.id }) {
+            categories[index] = category
+        } else {
+            categories.append(category)
+        }
+        if let group = category.group, !groups.contains(where: { $0.id == group.id }) {
+            groups.append(group)
+            groups.sort { $0.sortIndex < $1.sortIndex }
+        }
     }
 
     public func selectDefaultAccount(lastAccountID: String) {
@@ -448,6 +459,29 @@ public final class EntryFormState {
 
     public var isSplit: Bool {
         lineDrafts != nil
+    }
+
+    /// True when collapsing to one line would throw away line data.
+    ///
+    /// More than one line always clears the other lines. A single line is lossless unless its
+    /// amount differs from the entry total, because the entry amount is what remains. The
+    /// first line's category and tags are carried over, so those are not a loss.
+    public var splitWouldDiscardContent: Bool {
+        guard let drafts = lineDrafts, !drafts.isEmpty else {
+            return false
+        }
+
+        if drafts.count > 1 {
+            return true
+        }
+
+        guard let draft = drafts.first,
+            let amount = MoneyParser.parse(draft.amountText, defaultCurrency: currency)?.money.minorUnits
+        else {
+            return false
+        }
+
+        return amount != (parsedAmount?.minorUnits ?? 0)
     }
 
     public func tagObjects(for ids: Set<UUID>) -> [Tag] {
@@ -808,7 +842,7 @@ public final class EntryFormState {
 
         selectedCategoryID = suggestion.category.id
         suggestionNote =
-            "Suggested: \(suggestion.category.name) · \(Int((suggestion.confidence * 100).rounded()))% · \(suggestion.reason)"
+            "Suggested · \(suggestion.reason) (\(Int((suggestion.confidence * 100).rounded()))%)"
     }
 
     /// Keeps an amount field numeric: digits, one decimal separator and, when allowed, a
@@ -907,7 +941,10 @@ public final class EntryFormState {
     }
 
     @discardableResult
-    public func save(ledger: LedgerService) throws -> LedgerEntry {
+    public func save(
+        ledger: LedgerService,
+        recordsMerchantLearning: Bool = true
+    ) throws -> LedgerEntry {
         guard !convertsToTransfer else {
             // The transfer path needs the other leg; use `save(ledger:transfer:)`.
             throw EntryFormError.unsupportedKind
@@ -967,7 +1004,8 @@ public final class EntryFormState {
                     lines: lines,
                     payee: payee,
                     note: note,
-                    occurredAt: occurredAt
+                    occurredAt: occurredAt,
+                    recordsMerchantLearning: recordsMerchantLearning
                 )
         }
     }

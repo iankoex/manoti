@@ -7,6 +7,7 @@ import AppModels
 import AppServices
 import Modifiers
 import SwiftUI
+import TransfersFeature
 
 /// Read-only detail for one ledger entry, with edit and delete for manual rows.
 public struct LedgerEntryDetailView: View {
@@ -16,6 +17,7 @@ public struct LedgerEntryDetailView: View {
     @Environment(LedgerService.self) private var ledgerService
 
     @State private var isShowingEditor = false
+    @State private var editingTransfer: Transfer?
     @State private var isConfirmingDelete = false
     @State private var errorMessage: String?
 
@@ -47,7 +49,7 @@ public struct LedgerEntryDetailView: View {
                 }
             }
 
-            if isLinked {
+            if isLinked, entry.transfer == nil {
                 Section {
                     Label(linkedExplanation, systemImage: "link")
                         .font(.subheadline)
@@ -58,7 +60,13 @@ public struct LedgerEntryDetailView: View {
         .navigationTitle("Entry")
         .navigationBarTitleDisplayModeInlineCompat()
         .toolbar {
-            if !isLinked {
+            if let transfer = entry.transfer {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Edit", systemImage: "pencil") {
+                        editingTransfer = transfer
+                    }
+                }
+            } else if !isLinked {
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button("Edit", systemImage: "pencil") {
                         edit()
@@ -77,6 +85,9 @@ public struct LedgerEntryDetailView: View {
         }
         .sheet(isPresented: $isShowingEditor) {
             LedgerEntryEditorView(entry: entry)
+        }
+        .sheet(item: $editingTransfer) { transfer in
+            TransferView(transfer: transfer, occurredAt: entry.occurredAt)
         }
         .alert(
             "Could not delete entry",

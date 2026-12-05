@@ -9,7 +9,7 @@ import Testing
 
 @testable import AppModels
 @testable import AppServices
-@testable import SettingsFeature
+@testable import CategoryFeature
 
 @MainActor
 @Suite("Category editor")

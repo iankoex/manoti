@@ -12,6 +12,8 @@ import SwiftData
 public enum CategoryError: Error, Equatable {
     case emptyName
     case duplicateName
+    case emptyGroupName
+    case duplicateGroupName
     case kindInUse
 }
 
@@ -22,6 +24,10 @@ extension CategoryError: LocalizedError {
                 return "Give the category a name."
             case .duplicateName:
                 return "That name is already used in this group."
+            case .emptyGroupName:
+                return "Give the group a name."
+            case .duplicateGroupName:
+                return "A group with that name already exists."
             case .kindInUse:
                 return "This category is used by a budget envelope. Archive the envelope before making it income."
         }
@@ -57,6 +63,40 @@ public final class CategoryService: Loggable {
                 sortBy: [SortDescriptor(\CategoryGroup.sortIndex), SortDescriptor(\CategoryGroup.name)]
             )
         )
+    }
+
+    @discardableResult
+    public func createGroup(name: String, symbolName: String = "square.grid.2x2", colorHex: String = "#8E8E93") throws
+        -> CategoryGroup
+    {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw CategoryError.emptyGroupName }
+        let groups = try fetchAllGroups()
+        try ensureUniqueGroupName(trimmed, among: groups, excluding: nil)
+        let group = CategoryGroup(
+            name: trimmed,
+            symbolName: symbolName,
+            colorHex: HexColor.normalised(colorHex) ?? colorHex,
+            sortIndex: (groups.map(\.sortIndex).max() ?? -1) + 1
+        )
+        context.insert(group)
+        try context.save()
+        ManotiNotifications.postDataChanged()
+        return group
+    }
+
+    public func updateGroup(
+        _ group: CategoryGroup, name: String, symbolName: String, colorHex: String, isArchived: Bool
+    ) throws {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw CategoryError.emptyGroupName }
+        try ensureUniqueGroupName(trimmed, among: fetchAllGroups(), excluding: group)
+        group.name = trimmed
+        group.symbolName = symbolName
+        group.colorHex = HexColor.normalised(colorHex) ?? group.colorHex
+        group.isArchived = isArchived
+        try context.save()
+        ManotiNotifications.postDataChanged()
     }
 
     /// Non-archived categories, flattened in group order and then category order.
@@ -204,6 +244,20 @@ public final class CategoryService: Loggable {
 
         guard !clash else {
             throw CategoryError.duplicateName
+        }
+    }
+
+    private func ensureUniqueGroupName(_ name: String, among groups: [CategoryGroup], excluding group: CategoryGroup?)
+        throws
+    {
+        guard
+            !groups.contains(where: { candidate in
+                candidate.id != group?.id
+                    && candidate.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        .localizedCaseInsensitiveCompare(name) == .orderedSame
+            })
+        else {
+            throw CategoryError.duplicateGroupName
         }
     }
 

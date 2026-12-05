@@ -19,4 +19,20 @@ public final class ManotiNotificationDelegate: NSObject, UNUserNotificationCente
     ) async -> UNNotificationPresentationOptions {
         [.banner, .list, .sound]
     }
+
+    /// Leaves the notification's route for `ContentView`, including when the tap launched the app.
+    public func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if let route = response.notification.request.content.userInfo[ManotiNotificationRoute.userInfoKey]
+            as? String,
+            !route.isEmpty
+        {
+            UserDefaults.standard.set(route, forKey: ManotiNotificationRoute.pendingRouteKey)
+        }
+
+        completionHandler()
+    }
 }

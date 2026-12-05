@@ -16,6 +16,10 @@ nonisolated public struct CategorySuggestion: Identifiable {
     /// True only when a `MerchantMemory` for this payee has `autoApply` set. A high
     /// confidence is not permission to file without asking.
     public let isAutoApplicable: Bool
+    /// Set only for a similarity match that is not already an accepted alias. The review
+    /// screen can ask "Same merchant as X?" before merging the two histories.
+    public let similarMerchantKey: String?
+    public let similarMerchantDisplayName: String?
 
     public var id: UUID { category.id }
 
@@ -23,12 +27,16 @@ nonisolated public struct CategorySuggestion: Identifiable {
         category: SpendingCategory,
         confidence: Double,
         reason: String,
-        isAutoApplicable: Bool = false
+        isAutoApplicable: Bool = false,
+        similarMerchantKey: String? = nil,
+        similarMerchantDisplayName: String? = nil
     ) {
         self.category = category
         self.confidence = confidence
         self.reason = reason
         self.isAutoApplicable = isAutoApplicable
+        self.similarMerchantKey = similarMerchantKey
+        self.similarMerchantDisplayName = similarMerchantDisplayName
     }
 }
 
@@ -68,7 +76,7 @@ nonisolated public final class CategoriserService: Loggable {
                         category: category,
                         confidence: memoryConfidence(memory, category: category, now: now),
                         reason:
-                            "You filed \(memory.displayName.isEmpty ? payee : memory.displayName) here \(memory.timesSeen) time\(memory.timesSeen == 1 ? "" : "s")",
+                            "Used for this merchant \(memory.timesSeen) time\(memory.timesSeen == 1 ? "" : "s")",
                         isAutoApplicable: memory.autoApply
                     )
                 )
@@ -109,7 +117,11 @@ nonisolated public final class CategoriserService: Loggable {
                     CategorySuggestion(
                         category: category,
                         confidence: aliasMatch ? 0.85 : 0.8,
-                        reason: "Similar merchant: \(memory.displayName)"
+                        reason: "Similar merchant: \(memory.displayName)",
+                        // An already-confirmed alias needs no further confirmation. A bare
+                        // similarity match stays a suggestion until the person says so.
+                        similarMerchantKey: aliasMatch ? nil : memory.merchantKey,
+                        similarMerchantDisplayName: aliasMatch ? nil : memory.displayName
                     )
                 )
             }
@@ -217,12 +229,12 @@ nonisolated public final class CategoriserService: Loggable {
             return nil
         }
 
-        // Read-only: offering a template must not create an alias as a side effect.
+        // Read-only, and exact/confirmed aliases only: a similar merchant's template must not
+        // leak into this payee until the person explicitly confirms they are the same merchant.
         let memories = try context.fetch(FetchDescriptor<MerchantMemory>())
         let memory =
             memories.first { $0.merchantKey == key }
             ?? memories.first { ($0.aliases ?? []).contains { $0.aliasKey == key } }
-            ?? memories.first { MerchantKey.similarity($0.merchantKey, key) >= 0.6 }
 
         return memory?.splitTemplate
     }
@@ -250,38 +262,82 @@ nonisolated public final class CategoriserService: Loggable {
             return aliased
         }
 
-        guard
-            let similar = memories
-                .filter({ MerchantKey.similarity($0.merchantKey, key) >= 0.6 })
-                .max(by: { $0.timesSeen < $1.timesSeen })
-        else {
-            return nil
-        }
-
-        // A different spelling of a merchant we already know: keep one memory and
-        // remember the spelling, rather than starting a second one from zero.
-        if !(similar.aliases ?? []).contains(where: { $0.aliasKey == key }) {
-            let alias = MerchantAlias(aliasKey: key)
-            alias.merchantMemory = similar
-            context.insert(alias)
-        }
-
-        return similar
+        // Exact keys and already-confirmed aliases teach one memory. A merely similar
+        // merchant does not: merging or teaching it silently would corrupt both histories.
+        return nil
     }
 
-    public func setAutoApply(_ enabled: Bool, for payee: String) throws {
+    /// Explicitly records that `payee` is another spelling of an existing merchant.
+    ///
+    /// Only the review screen's "Same merchant as X?" choice calls this. It inserts an alias
+    /// without saving, so the caller can commit it together with the reviewed entry.
+    public func confirmAlias(payee: String, merchantKey: String) throws {
+        let key = MerchantKey.normalise(payee)
+        let target = merchantKey.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !key.isEmpty, !target.isEmpty, key != target else {
+            return
+        }
+
+        let memories = try context.fetch(FetchDescriptor<MerchantMemory>())
+        // A real memory for this spelling already wins; never shadow it with an alias.
+        guard !memories.contains(where: { $0.merchantKey == key }),
+            let memory = memories.first(where: { $0.merchantKey == target })
+        else {
+            return
+        }
+
+        if !(memory.aliases ?? []).contains(where: { $0.aliasKey == key }) {
+            let alias = MerchantAlias(aliasKey: key)
+            alias.merchantMemory = memory
+            context.insert(alias)
+        }
+    }
+
+    public func setAutoApply(
+        _ enabled: Bool,
+        for payee: String,
+        category: SpendingCategory? = nil,
+        account: Account? = nil
+    ) throws {
         let key = MerchantKey.normalise(payee)
         guard !key.isEmpty else {
             return
         }
 
         let memories = try context.fetch(FetchDescriptor<MerchantMemory>())
-        let memory =
+        let existing =
             memories.first { $0.merchantKey == key }
             ?? memories.first { ($0.aliases ?? []).contains { $0.aliasKey == key } }
-            ?? memories.first { MerchantKey.similarity($0.merchantKey, key) >= 0.6 }
 
-        memory?.autoApply = enabled
+        let memory: MerchantMemory
+        if let existing {
+            memory = existing
+        } else if enabled {
+            // "Always file this merchant here" is an explicit choice, so it may create the
+            // exact memory. Never borrow a merely similar merchant's history for this.
+            memory = MerchantMemory(merchantKey: key, displayName: payee)
+            context.insert(memory)
+        } else {
+            return
+        }
+
+        memory.autoApply = enabled
+
+        if enabled {
+            if let category {
+                memory.category = category
+                memory.record(categoryID: category.id)
+            }
+
+            if let account {
+                memory.account = account
+            }
+
+            memory.displayName = payee
+            memory.lastSeenAt = Date()
+        }
+
         try context.save()
         ManotiNotifications.postDataChanged()
     }
@@ -374,10 +430,7 @@ nonisolated public final class CategoriserService: Loggable {
         let entries = try context.fetch(descriptor)
         var counts: [UUID: (category: SpendingCategory, count: Int)] = [:]
 
-        for entry in entries {
-            guard MerchantKey.normalise(entry.payee) == key else {
-                continue
-            }
+        for entry in entries where MerchantKey.normalise(entry.payee) == key {
 
             for line in entry.orderedLines {
                 guard let category = line.category, isEligible(category, kind: kind) else {

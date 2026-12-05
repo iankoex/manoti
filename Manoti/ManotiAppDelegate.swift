@@ -10,6 +10,20 @@ import CloudKit
 import SwiftData
 import SwiftUI
 
+/// Minimal scene delegate for CloudKit share acceptance.
+///
+/// SwiftUI still owns the window and its scene lifecycle. This delegate exists only because
+/// Apple's scene-based share callback cannot be delivered to the app delegate.
+@MainActor
+final class ManotiSceneDelegate: NSObject, UIWindowSceneDelegate {
+    func windowScene(
+        _ windowScene: UIWindowScene,
+        userDidAcceptCloudKitShareWith cloudKitShareMetadata: CKShare.Metadata
+    ) {
+        SharingRuntime.shared.accept(cloudKitShareMetadata)
+    }
+}
+
 /// Handles CloudKit's silent push and installs the best-effort database subscription.
 ///
 /// The subscription only covers changes synced from another device. It never replaces
@@ -27,7 +41,46 @@ final class ManotiAppDelegate: NSObject, UIApplicationDelegate {
         }
 
         Task { await ManotiCloudSubscriptions.installIfNeeded() }
+        Task { @MainActor in
+            // The sharing transport also installs this when it becomes available; doing it
+            // here covers a launch that happens before the Sharing Centre is opened.
+            try? await CloudKitSharingTransport().installSharedDatabaseSubscription()
+        }
         return true
+    }
+
+    func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        // A cold launch from an invitation delivers metadata here.
+        if let metadata = options.cloudKitShareMetadata {
+            SharingRuntime.shared.accept(metadata)
+        }
+
+        // Apple's SwiftUI pattern: return a fresh configuration with only our delegate
+        // class. Returning SwiftUI's existing configuration installs its internal scene
+        // delegate twice and can recurse.
+        let configuration = UISceneConfiguration(
+            name: nil,
+            sessionRole: connectingSceneSession.role
+        )
+        if connectingSceneSession.role == .windowApplication {
+            configuration.delegateClass = ManotiSceneDelegate.self
+        }
+        return configuration
+    }
+
+    // Fallback for a share invitation accepted while the app is not running. Scene-based
+    // apps can also receive this through their scene delegate, but Manoti must not replace
+    // SwiftUI's scene delegate: doing so destroys the window. This callback plus the share
+    // URL handling below is the supported non-destructive path.
+    func application(
+        _ application: UIApplication,
+        userDidAcceptCloudKitShareWith cloudKitShareMetadata: CKShare.Metadata
+    ) {
+        SharingRuntime.shared.accept(cloudKitShareMetadata)
     }
 
     func application(
@@ -35,6 +88,19 @@ final class ManotiAppDelegate: NSObject, UIApplicationDelegate {
         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
+        // Shared-database changes are participant workspace sync. Route them away from the
+        // personal private-database maintenance pipeline.
+        if let notification = CKNotification(fromRemoteNotificationDictionary: userInfo)
+            as? CKDatabaseNotification,
+            notification.databaseScope == .shared
+        {
+            Task { @MainActor in
+                await SharingRuntime.shared.handleSharedDatabaseNotification()
+                completionHandler(.newData)
+            }
+            return
+        }
+
         Task { @MainActor in
             guard let container = AppStore.container() else {
                 completionHandler(.noData)

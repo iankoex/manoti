@@ -11,12 +11,25 @@ import SwiftUI
 ///
 /// Used by Add, Inbox review and Ledger edit. The caller supplies the navigation chrome
 /// and, for review, a footer with the original message and the ignore action.
-private enum EntryFormField: Hashable {
-    case amount
-    case counterpartAmount
-    case fee
+private enum TextFieldTarget: Hashable {
+    case payee
     case note
+}
+
+private enum AmountTarget: Hashable, Identifiable {
+    case amount
+    case fee
+    case counterpart
     case line(UUID)
+
+    var id: String {
+        switch self {
+            case .amount: "amount"
+            case .fee: "fee"
+            case .counterpart: "counterpart"
+            case .line(let id): id.uuidString
+        }
+    }
 }
 
 private enum TagPickerTarget: Identifiable {
@@ -31,14 +44,35 @@ private enum TagPickerTarget: Identifiable {
     }
 }
 
+private enum CategoryPickerTarget: Identifiable {
+    case single
+    case line(UUID)
+
+    var id: String {
+        switch self {
+            case .single: "single-category"
+            case .line(let id): id.uuidString
+        }
+    }
+}
+
 public struct EntryFormView: View {
     @Bindable private var state: EntryFormState
     private let showsKindControl: Bool
+    private let reviewOptions: AnyView
     private let footer: AnyView
     private let splitTemplate: SplitTemplate?
 
-    @FocusState private var focusedField: EntryFormField?
+    @FocusState private var focusedText: TextFieldTarget?
     @State private var tagPickerTarget: TagPickerTarget?
+    @State private var categoryPickerTarget: CategoryPickerTarget?
+    @State private var activeAmount: AmountTarget?
+    @State private var calculator = AmountCalculator(
+        text: "",
+        currency: CurrencyCatalog.defaultCurrency
+    )
+    @State private var calculatorInitialText = ""
+    @State private var isConfirmingOneLine = false
 
     public init(
         state: EntryFormState,
@@ -48,6 +82,7 @@ public struct EntryFormView: View {
         _state = Bindable(state)
         self.showsKindControl = showsKindControl
         self.splitTemplate = splitTemplate
+        self.reviewOptions = AnyView(EmptyView())
         self.footer = AnyView(EmptyView())
     }
 
@@ -60,103 +95,180 @@ public struct EntryFormView: View {
         _state = Bindable(state)
         self.showsKindControl = showsKindControl
         self.splitTemplate = splitTemplate
+        self.reviewOptions = AnyView(EmptyView())
+        self.footer = AnyView(footer())
+    }
+
+    public init<ReviewOptions: View, Footer: View>(
+        state: EntryFormState,
+        showsKindControl: Bool = false,
+        splitTemplate: SplitTemplate? = nil,
+        @ViewBuilder reviewOptions: () -> ReviewOptions,
+        @ViewBuilder footer: () -> Footer
+    ) {
+        _state = Bindable(state)
+        self.showsKindControl = showsKindControl
+        self.splitTemplate = splitTemplate
+        self.reviewOptions = AnyView(reviewOptions())
         self.footer = AnyView(footer())
     }
 
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                if state.isLinkedEntry {
-                    linkedNotice
-                } else {
-                    if showsKindControl {
-                        kindSection
-                    }
-
-                    amountDisplay
-
-                    if state.isTransferForm, state.transferNeedsCounterpartAmount {
-                        transferCounterpartAmountField
-                    }
-
-                    if state.isTransferForm {
-                        transferAccountsSection
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if state.isLinkedEntry {
+                        linkedNotice
                     } else {
-                        accountPicker
-                    }
+                        if showsKindControl {
+                            kindSection
+                        }
 
-                    if state.showsCategory, !state.isSplit {
-                        if let template = splitTemplate, let summary = splitTemplateSummary(template) {
+                        amountDisplay
+
+                        if state.isTransferForm, state.transferNeedsCounterpartAmount {
+                            transferCounterpartAmountField
+                        }
+
+                        if state.isTransferForm {
+                            transferAccountsSection
+                        } else {
+                            accountPicker
+                        }
+
+                        if state.showsCategory, !state.isSplit,
+                            let template = splitTemplate,
+                            let summary = splitTemplateSummary(template)
+                        {
                             splitTemplateButton(template, summary: summary)
                         }
 
-                        splitButton
-                    }
-
-                    if let validationHint {
-                        Text(validationHint)
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-
-                    if state.isTransferForm {
-                        Text("A transfer has no category.")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    if state.showsCategory {
-                        if state.isSplit {
-                            splitEditor
-                        } else {
-                            categoryPicker
-                            tagsRow
+                        if let validationHint {
+                            Text(validationHint)
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                    }
 
-                    detailsSection
-                    footer
+                        if state.isTransferForm {
+                            Text("A transfer has no category.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        if state.showsCategory {
+                            categoryAndTagsSection
+                        }
+
+                        detailsSection
+                        reviewOptions
+                        footer
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let target = activeAmount {
+                    CalculatorKeypad(
+                        title: amountTitle(for: target),
+                        calculator: $calculator,
+                        onCancel: cancelAmountEntry,
+                        onConfirm: commitAmountEntry
+                    )
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .padding(.bottom, 24)
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .task {
-            // The system keyboard is the only keypad now; start on the total.
-            guard !state.isLinkedEntry else {
-                return
+            .task {
+                // The amount keypad is the first thing the form opens with.
+                guard !state.isLinkedEntry else {
+                    return
+                }
+
+                beginAmountEntry(.amount)
             }
+            .onChange(of: focusedText) { _, target in
+                if target != nil {
+                    activeAmount = nil
+                }
+            }
+            .onChange(of: calculator) { _, value in
+                guard let target = activeAmount, value.errorMessage == nil else {
+                    return
+                }
 
-            focusedField = .amount
-        }
-        .sheet(item: $tagPickerTarget) { target in
-            switch target {
-                case .single:
-                    TagPickerSheet(
-                        selection: Binding(
-                            get: { state.selectedTagIDs },
-                            set: { state.selectedTagIDs = $0 }
-                        ),
-                        onCreated: { state.availableTags.append($0) }
-                    )
+                setAmountText(value.formText, for: target)
+            }
+            .onChange(of: activeAmount) { _, target in
+                guard let target else {
+                    return
+                }
 
-                case .line(let id):
-                    TagPickerSheet(
-                        selection: Binding(
-                            get: { state.lineDrafts?.first { $0.id == id }?.tagIDs ?? [] },
-                            set: { newValue in
-                                guard let index = state.lineDrafts?.firstIndex(where: { $0.id == id }) else {
-                                    return
+                withAnimation(.snappy(duration: 0.2)) {
+                    proxy.scrollTo(amountAnchor(for: target), anchor: .top)
+                }
+            }
+            .animation(.snappy(duration: 0.25), value: activeAmount)
+            .sheet(item: $tagPickerTarget) { target in
+                switch target {
+                    case .single:
+                        TagPickerSheet(
+                            selection: Binding(
+                                get: { state.selectedTagIDs },
+                                set: { state.selectedTagIDs = $0 }
+                            ),
+                            onCreated: { state.availableTags.append($0) }
+                        )
+
+                    case .line(let id):
+                        TagPickerSheet(
+                            selection: Binding(
+                                get: { state.lineDrafts?.first { $0.id == id }?.tagIDs ?? [] },
+                                set: { newValue in
+                                    guard let index = state.lineDrafts?.firstIndex(where: { $0.id == id }) else {
+                                        return
+                                    }
+
+                                    state.lineDrafts?[index].tagIDs = newValue
                                 }
+                            ),
+                            onCreated: { state.availableTags.append($0) }
+                        )
+                }
+            }
+            .sheet(item: $categoryPickerTarget) { target in
+                switch target {
+                    case .single:
+                        CategoryPickerSheet(
+                            groups: state.groups,
+                            currentCategory: state.selectedCategory,
+                            categoryKind: state.kind.categoryKind,
+                            onCategorySaved: state.registerCategory,
+                            selectedCategoryID: $state.selectedCategoryID
+                        )
 
-                                state.lineDrafts?[index].tagIDs = newValue
-                            }
-                        ),
-                        onCreated: { state.availableTags.append($0) }
-                    )
+                    case .line(let id):
+                        CategoryPickerSheet(
+                            groups: state.groups,
+                            currentCategory: lineCategory(for: id),
+                            categoryKind: state.kind.categoryKind,
+                            onCategorySaved: state.registerCategory,
+                            selectedCategoryID: categoryBinding(for: id)
+                        )
+                }
+            }
+            .alert("Turn this into one line?", isPresented: $isConfirmingOneLine) {
+                Button("Discard lines", role: .destructive) {
+                    beginAmountEntry(.amount)
+                    state.endSplit()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(
+                    "The split will be discarded. The entry total stays, and only the first line's category and tags will remain. This can't be undone."
+                )
             }
         }
     }
@@ -179,7 +291,8 @@ public struct EntryFormView: View {
         return state.validationMessage
     }
 
-    private var linkedNotice: some View {        Label {
+    private var linkedNotice: some View {
+        Label {
             Text("This entry belongs to a transfer, loan or investment. Change it from its own screen.")
         } icon: {
             Image(systemName: "link")
@@ -228,14 +341,29 @@ public struct EntryFormView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
-                TextField("0", text: amountTextBinding)
-                    .font(.system(size: 52, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .minimumScaleFactor(0.5)
-                    .lineLimit(1)
-                    .decimalKeyboard()
-                    .focused($focusedField, equals: .amount)
-                    .accessibilityLabel("Amount")
+                Button {
+                    beginAmountEntry(.amount)
+                } label: {
+                    Text(state.amountText.isEmpty ? "0" : AmountEntry.groupedText(state.amountText))
+                        .font(.system(size: 52, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .minimumScaleFactor(0.5)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+                        .overlay(alignment: .bottom) {
+                            if activeAmount == .amount {
+                                Rectangle()
+                                    .frame(height: 2)
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Amount")
+                .accessibilityValue(
+                    state.amountText.isEmpty ? "0" : AmountEntry.groupedText(state.amountText)
+                )
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -244,75 +372,184 @@ public struct EntryFormView: View {
 
                 if state.supportsSignToggle {
                     Button {
-                        state.toggleAmountSign()
+                        if activeAmount == .amount {
+                            calculator.press(.sign)
+                        } else {
+                            state.toggleAmountSign()
+                        }
                     } label: {
                         Image(systemName: "plus.forwardslash.minus")
                             .font(.caption.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                            .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Change amount sign")
                 }
             }
         }
+        .id("amount-anchor")
     }
 
-    private var amountTextBinding: Binding<String> {
-        Binding(
-            get: { state.amountText },
-            set: { newValue in
-                state.amountText = EntryFormState.sanitisedAmountText(
-                    newValue,
-                    exponent: state.currency.exponent,
-                    allowsNegative: state.supportsSignToggle
-                )
-            }
-        )
+    // MARK: - Amount keypad
+
+    private func amountAnchor(for target: AmountTarget) -> String {
+        switch target {
+            case .amount, .fee:
+                return "amount-anchor"
+            case .counterpart:
+                return "counterpart-anchor"
+            case .line(let id):
+                return "line-\(id.uuidString)"
+        }
     }
 
-    private var feeTextBinding: Binding<String> {
-        Binding(
-            get: { state.feeText },
-            set: { newValue in
-                let currency = state.isTransferForm ? state.transferFeeCurrency : state.currency
-                state.feeText = EntryFormState.sanitisedAmountText(
-                    newValue,
-                    exponent: currency.exponent
-                )
-            }
-        )
+    private func amountTitle(for target: AmountTarget) -> String {
+        switch target {
+            case .amount:
+                return state.isTransferForm ? state.transferAmountLabel : "Amount"
+            case .fee:
+                return "Fee"
+            case .counterpart:
+                return state.transferCounterpartAmountLabel
+            case .line(let id):
+                let index = state.lineDrafts?.firstIndex(where: { $0.id == id }) ?? 0
+                return "Line \(index + 1) amount"
+        }
     }
 
-    private var counterpartAmountTextBinding: Binding<String> {
-        Binding(
-            get: { state.counterpartAmountText },
-            set: { newValue in
-                state.counterpartAmountText = EntryFormState.sanitisedAmountText(
-                    newValue,
-                    exponent: state.transferCounterpartCurrency.exponent
-                )
-            }
+    private func amountCurrency(for target: AmountTarget) -> Currency {
+        switch target {
+            case .amount:
+                return state.currency
+            case .fee:
+                return state.isTransferForm ? state.transferFeeCurrency : state.currency
+            case .counterpart:
+                return state.transferCounterpartCurrency
+            case .line:
+                return state.currency
+        }
+    }
+
+    private func amountText(for target: AmountTarget) -> String {
+        switch target {
+            case .amount:
+                return state.amountText
+            case .fee:
+                return state.feeText
+            case .counterpart:
+                return state.counterpartAmountText
+            case .line(let id):
+                return state.lineDrafts?.first { $0.id == id }?.amountText ?? ""
+        }
+    }
+
+    private func allowsNegativeAmount(for target: AmountTarget) -> Bool {
+        target == .amount && state.supportsSignToggle
+    }
+
+    private func setAmountText(_ text: String, for target: AmountTarget) {
+        let sanitised = EntryFormState.sanitisedAmountText(
+            text,
+            exponent: amountCurrency(for: target).exponent,
+            allowsNegative: allowsNegativeAmount(for: target)
         )
+
+        switch target {
+            case .amount:
+                state.amountText = sanitised
+            case .fee:
+                state.feeText = sanitised
+            case .counterpart:
+                state.counterpartAmountText = sanitised
+            case .line(let id):
+                guard let index = state.lineDrafts?.firstIndex(where: { $0.id == id }) else {
+                    return
+                }
+
+                state.lineDrafts?[index].amountText = sanitised
+        }
+    }
+
+    private func beginAmountEntry(_ target: AmountTarget) {
+        guard !state.isLinkedEntry, activeAmount != target else {
+            return
+        }
+
+        finishActiveAmount(commit: true)
+        focusedText = nil
+
+        let text = amountText(for: target)
+        calculatorInitialText = text
+        calculator = AmountCalculator(
+            text: text,
+            currency: amountCurrency(for: target),
+            allowsNegative: allowsNegativeAmount(for: target)
+        )
+        activeAmount = target
+    }
+
+    private func finishActiveAmount(commit: Bool) {
+        guard let target = activeAmount else {
+            return
+        }
+
+        if commit {
+            if let text = calculator.finish() {
+                setAmountText(text, for: target)
+            }
+        } else {
+            setAmountText(calculatorInitialText, for: target)
+        }
+
+        activeAmount = nil
+    }
+
+    private func commitAmountEntry() {
+        finishActiveAmount(commit: true)
+    }
+
+    private func cancelAmountEntry() {
+        finishActiveAmount(commit: false)
+    }
+
+    private func dismissAmountEntryForSheet() {
+        finishActiveAmount(commit: true)
     }
 
     private var feeField: some View {
-        HStack(spacing: 4) {
-            Text("Fee")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+        let isActive = activeAmount == .fee
+        let value = state.feeText.isEmpty ? "0" : AmountEntry.groupedText(state.feeText)
 
-            TextField("0", text: feeTextBinding)
-                .font(.caption.weight(.semibold))
-                .monospacedDigit()
-                .multilineTextAlignment(.trailing)
-                .frame(width: 58, height: 22, alignment: .trailing)
-                .padding(.trailing, 2)
-                .decimalKeyboard()
-                .focused($focusedField, equals: .fee)
-                .accessibilityLabel("Fee")
+        return Button {
+            beginAmountEntry(.fee)
+        } label: {
+            HStack(spacing: 5) {
+                Text("Fee")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+
+                Text(value)
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .foregroundStyle(isActive ? .primary : .secondary)
+                    .frame(minWidth: 34, alignment: .trailing)
+            }
+            .padding(.horizontal, 9)
+            .frame(minHeight: 36)
+            .background(
+                isActive ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.10),
+                in: .capsule
+            )
+            .overlay {
+                Capsule()
+                    .strokeBorder(isActive ? Color.accentColor : .clear, lineWidth: 1.5)
+            }
+            .contentShape(.rect)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(.quaternary.opacity(0.35), in: .capsule)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Fee, \(value)")
     }
 
     private var accountPicker: some View {
@@ -343,26 +580,43 @@ public struct EntryFormView: View {
     }
 
     private var transferCounterpartAmountField: some View {
-        HStack(spacing: 10) {
-            Text(state.transferCounterpartAmountLabel)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+        let isActive = activeAmount == .counterpart
+        let value = state.counterpartAmountText.isEmpty ? "0" : AmountEntry.groupedText(state.counterpartAmountText)
 
-            TextField("0", text: counterpartAmountTextBinding)
-                .font(.headline)
-                .monospacedDigit()
-                .multilineTextAlignment(.trailing)
-                .decimalKeyboard()
-                .focused($focusedField, equals: .counterpartAmount)
-                .accessibilityLabel(state.transferCounterpartAmountLabel)
+        return Button {
+            beginAmountEntry(.counterpart)
+        } label: {
+            HStack(spacing: 10) {
+                Text(state.transferCounterpartAmountLabel)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
 
-            Text(state.transferCounterpartCurrency.code)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+
+                Text(value)
+                    .font(.headline)
+                    .monospacedDigit()
+                    .lineLimit(1)
+
+                Text(state.transferCounterpartCurrency.code)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+            .background(
+                isActive ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.08),
+                in: .rect(cornerRadius: 14)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 14)
+                    .strokeBorder(isActive ? Color.accentColor : .clear, lineWidth: 1.5)
+            }
+            .contentShape(.rect)
         }
-        .padding(.horizontal, 14)
-        .frame(minHeight: 46)
-        .background(.quaternary.opacity(0.25), in: .rect(cornerRadius: 14))
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(state.transferCounterpartAmountLabel), \(value)")
+        .id("counterpart-anchor")
     }
 
     /// Two account strips, the same account cards the one-account form uses. From and To
@@ -450,55 +704,153 @@ public struct EntryFormView: View {
         }
     }
 
-    private var categoryPicker: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            CategoryDrillDownPicker(
-                groups: state.visibleGroups,
-                kind: state.kind.categoryKind,
-                pinnedCategory: state.pinnedCategoryForPicker,
-                selectedCategoryID: $state.selectedCategoryID,
-                selectedCategory: state.selectedCategory
-            )
-
-            if let suggestionNote = state.suggestionNote {
-                Text(suggestionNote)
-                    .font(.caption2)
+    private var categoryAndTagsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(state.isSplit ? "Lines" : "Category and tags")
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
+
+                Spacer()
+            }
+            .overlay(alignment: .bottomTrailing) {
+                Button {
+                    if state.isSplit {
+                        if state.splitWouldDiscardContent {
+                            isConfirmingOneLine = true
+                        } else {
+                            beginAmountEntry(.amount)
+                            state.endSplit()
+                        }
+                    } else {
+                        beginAmountEntry(.amount)
+                        state.beginSplit()
+                    }
+                } label: {
+                    Text(state.isSplit ? "One line" : "Split into lines")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 8)
+                        .frame(height: 32, alignment: .bottom)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.tint)
+            }
+
+            if state.isSplit {
+                splitContent
+            } else {
+                categoryAndTagsCard
+
+                if let suggestionNote = state.suggestionNote {
+                    Text(suggestionNote)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }
 
-    private var tagsRow: some View {
-        Button {
-            focusedField = nil
-            tagPickerTarget = .single
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "tag")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 18)
-
-                Text("Tags")
-                    .font(.subheadline)
-
-                Spacer(minLength: 12)
-
-                Text(tagSummary(for: state.selectedTagIDs))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+    private var categoryAndTagsCard: some View {
+        VStack(spacing: 0) {
+            categoryActionRow(category: state.selectedCategory) {
+                dismissAmountEntryForSheet()
+                categoryPickerTarget = .single
             }
+
+            Divider()
+                .padding(.leading, 14)
+
+            tagsActionRow(tagIDs: state.selectedTagIDs) {
+                dismissAmountEntryForSheet()
+                tagPickerTarget = .single
+            }
+        }
+        .background(.quaternary.opacity(0.25), in: .rect(cornerRadius: 14))
+    }
+
+    private func categoryActionRow(
+        category: SpendingCategory?,
+        action: @escaping () -> Void
+    ) -> some View {
+        let tint = category.map { ManotiColor.forHex($0.colorHex) } ?? Color.secondary
+
+        return Button(action: action) {
+            LabeledContent {
+                HStack(spacing: 6) {
+                    if let category {
+                        Image(systemName: category.symbolName)
+                            .font(.caption2)
+                            .foregroundStyle(tint)
+                    }
+
+                    Text(category?.name ?? "Choose")
+                        .foregroundStyle(tint)
+                        .lineLimit(1)
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            } label: {
+                Label("Category", systemImage: "square.grid.2x2")
+            }
+            .font(.subheadline)
             .padding(.horizontal, 14)
-            .frame(minHeight: 46)
-            .background(.quaternary.opacity(0.25), in: .rect(cornerRadius: 14))
+            .frame(minHeight: 48)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(category.map { "Category, \($0.name)" } ?? "Category, choose")
+    }
+
+    private func tagsActionRow(
+        tagIDs: Set<UUID>,
+        action: @escaping () -> Void
+    ) -> some View {
+        labeledActionRow(
+            "Tags",
+            systemImage: "tag",
+            value: tagSummary(for: tagIDs),
+            action: action
+        )
+    }
+
+    private func labeledActionRow(
+        _ title: String,
+        systemImage: String,
+        value: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            LabeledContent {
+                HStack(spacing: 6) {
+                    Text(value)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            } label: {
+                Label(title, systemImage: systemImage)
+            }
+            .font(.subheadline)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 48)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title), \(value)")
+    }
+
+    private func lineCategory(for id: UUID) -> SpendingCategory? {
+        guard let categoryID = state.lineDrafts?.first(where: { $0.id == id })?.categoryID else {
+            return nil
+        }
+
+        return state.categories.first { $0.id == categoryID }
     }
 
     private func splitTemplateSummary(_ template: SplitTemplate) -> String? {
@@ -508,7 +860,7 @@ public struct EntryFormView: View {
 
     private func splitTemplateButton(_ template: SplitTemplate, summary: String) -> some View {
         Button {
-            focusedField = .amount
+            beginAmountEntry(.amount)
             state.applySplitTemplate(template)
         } label: {
             HStack(spacing: 10) {
@@ -540,60 +892,13 @@ public struct EntryFormView: View {
         .buttonStyle(.plain)
     }
 
-    private var splitButton: some View {
-        Button {
-            focusedField = .amount
-            state.beginSplit()
-        } label: {
-            Label("Split into lines", systemImage: "square.split.2x1")
-                .font(.subheadline.weight(.medium))
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.tint)
-        .padding(.vertical, 2)
-    }
-
-    private var splitEditor: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Lines")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-
-                Spacer()
-
-                Button("One line") {
-                    focusedField = .amount
-                    state.endSplit()
-                }
-                .font(.caption.weight(.medium))
+    private var splitContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(Array((state.lineDrafts ?? []).enumerated()), id: \.element.id) { index, draft in
+                splitLineSection(draft, index: index)
             }
 
-            ForEach(state.lineDrafts ?? []) { draft in
-                splitRow(draft)
-            }
-
-            HStack(spacing: 12) {
-                Button {
-                    if let id = state.addLine() {
-                        focusedField = .line(id)
-                    }
-                } label: {
-                    Label("Add line", systemImage: "plus.circle")
-                }
-
-                Spacer()
-
-                if state.splitRemainderMinor > 0 {
-                    Button("Add remainder line") {
-                        if let id = state.addRemainderLine() {
-                            focusedField = .line(id)
-                        }
-                    }
-                }
-            }
-            .font(.caption.weight(.medium))
-            .padding(.top, 2)
+            splitAddButtons
 
             Text(remainderText)
                 .font(.caption)
@@ -601,20 +906,39 @@ public struct EntryFormView: View {
         }
     }
 
-    private func splitRow(_ draft: LineDraft) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                TextField("0", text: amountBinding(for: draft.id))
-                    .decimalKeyboard()
-                    .focused($focusedField, equals: .line(draft.id))
-                    .multilineTextAlignment(.leading)
-                    .monospacedDigit()
-                    .font(.headline)
-                    .frame(maxWidth: 130, alignment: .leading)
+    private var splitAddButtons: some View {
+        VStack(spacing: 8) {
+            Button {
+                if let id = state.addLine() {
+                    beginAmountEntry(.line(id))
+                }
+            } label: {
+                Label("Add line", systemImage: "plus.circle.fill")
+                    .font(.subheadline.weight(.medium))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
 
-                Text(state.currency.code)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+            if state.splitRemainderMinor > 0 {
+                Button {
+                    if let id = state.addRemainderLine() {
+                        beginAmountEntry(.line(id))
+                    }
+                } label: {
+                    Label("Add remainder line", systemImage: "plus.circle")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+    }
+
+    private func splitLineSection(_ draft: LineDraft, index: Int) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Line \(index + 1)")
+                    .font(.subheadline.weight(.semibold))
 
                 Spacer()
 
@@ -622,41 +946,75 @@ public struct EntryFormView: View {
                     Button {
                         state.removeLine(draft.id)
                     } label: {
-                        Image(systemName: "minus.circle")
+                        Image(systemName: "trash")
+                            .font(.subheadline)
                             .foregroundStyle(.secondary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Remove line")
+                    .accessibilityLabel("Remove line \(index + 1)")
                 }
             }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 44)
 
-            CategoryDrillDownPicker(
-                groups: state.visibleGroups,
-                kind: state.kind.categoryKind,
-                pinnedCategory: nil,
-                selectedCategoryID: categoryBinding(for: draft.id),
-                selectedCategory: state.categories.first { $0.id == draft.categoryID }
-            )
+            Divider()
+                .padding(.leading, 14)
 
-            Button {
-                focusedField = nil
+            lineAmountRow(draft, index: index)
+
+            Divider()
+                .padding(.leading, 14)
+
+            categoryActionRow(category: lineCategory(for: draft.id)) {
+                dismissAmountEntryForSheet()
+                categoryPickerTarget = .line(draft.id)
+            }
+
+            Divider()
+                .padding(.leading, 14)
+
+            tagsActionRow(tagIDs: draft.tagIDs) {
+                dismissAmountEntryForSheet()
                 tagPickerTarget = .line(draft.id)
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "tag")
-                        .font(.caption2.weight(.semibold))
-                    Text(tagSummary(for: draft.tagIDs))
-                        .font(.caption)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-                .foregroundStyle(.secondary)
-                .contentShape(.rect)
             }
-            .buttonStyle(.plain)
         }
-        .padding(12)
         .background(.quaternary.opacity(0.25), in: .rect(cornerRadius: 14))
+        .id("line-\(draft.id.uuidString)")
+    }
+
+    private func lineAmountRow(_ draft: LineDraft, index: Int) -> some View {
+        let isActive = activeAmount == .line(draft.id)
+        let text = state.lineDrafts?.first { $0.id == draft.id }?.amountText ?? ""
+        let displayText = text.isEmpty ? "0" : AmountEntry.groupedText(text)
+
+        return Button {
+            beginAmountEntry(.line(draft.id))
+        } label: {
+            LabeledContent {
+                HStack(spacing: 6) {
+                    Text(displayText)
+                        .monospacedDigit()
+                        .font(.system(size: 26, weight: .semibold, design: .rounded))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+
+                    Text(state.currency.code)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+            } label: {
+                Label("Amount", systemImage: "banknote")
+            }
+            .font(.subheadline)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 56)
+            .background(isActive ? Color.accentColor.opacity(0.10) : Color.clear)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Line \(index + 1) amount, \(displayText)")
     }
 
     private var remainderText: String {
@@ -677,22 +1035,6 @@ public struct EntryFormView: View {
     private func tagSummary(for ids: Set<UUID>) -> String {
         let names = state.tagObjects(for: ids).map(\.name)
         return names.isEmpty ? "None" : names.joined(separator: ", ")
-    }
-
-    private func amountBinding(for id: UUID) -> Binding<String> {
-        Binding(
-            get: { state.lineDrafts?.first { $0.id == id }?.amountText ?? "" },
-            set: { newValue in
-                guard let index = state.lineDrafts?.firstIndex(where: { $0.id == id }) else {
-                    return
-                }
-
-                state.lineDrafts?[index].amountText = EntryFormState.sanitisedAmountText(
-                    newValue,
-                    exponent: state.currency.exponent
-                )
-            }
-        )
     }
 
     private func categoryBinding(for id: UUID) -> Binding<UUID?> {
@@ -742,6 +1084,7 @@ public struct EntryFormView: View {
                     VStack(alignment: .trailing, spacing: 2) {
                         TextField("Optional", text: $state.payee)
                             .multilineTextAlignment(.trailing)
+                            .focused($focusedText, equals: .payee)
 
                         if !state.channelName.isEmpty {
                             Text("via \(state.channelName)")
@@ -768,7 +1111,7 @@ public struct EntryFormView: View {
                     TextField("Optional", text: $state.note, axis: .vertical)
                         .lineLimit(1...3)
                         .multilineTextAlignment(.trailing)
-                        .focused($focusedField, equals: .note)
+                        .focused($focusedText, equals: .note)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)

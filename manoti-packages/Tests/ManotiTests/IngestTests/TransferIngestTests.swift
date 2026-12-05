@@ -106,6 +106,26 @@ struct TransferIngestTests {
         #expect(try entries(services).count == 2)
     }
 
+    @Test("A delayed M-PESA message joins its bank transfer instead of leaving two Inbox rows")
+    func delayedCounterpartWithoutPhoneIdentifier() throws {
+        let services = try makeServices()
+        _ = try accounts(services, phone: nil)
+
+        let bank = try services.ingest.ingest(
+            text: bankOut,
+            sender: "IM BANK",
+            receivedAt: Date()
+        )
+        #expect(bank.status == .needsReview)
+        #expect(try services.inbox.pending().count == 1)
+
+        _ = try services.ingest.ingest(text: mpesaIn, sender: "M-PESA")
+
+        #expect(try services.transfers.linkedTransfers().count == 1)
+        #expect(try services.inbox.pending().isEmpty)
+        #expect(try entries(services).count == 2)
+    }
+
     @Test("Bank only without a matching phone stays unpaired")
     func bankOnlyUnmatched() throws {
         let services = try makeServices()
@@ -171,5 +191,30 @@ struct TransferIngestTests {
         let outcome = try services.ingest.ingest(text: bankOut, sender: "IM BANK")
         #expect(outcome.status == .recorded)
         #expect(try services.transfers.linkedTransfers().count == 1)
+    }
+
+    @Test("An M-PESA withdrawal pairs with the single cash account and keeps its fee")
+    func cashWithdrawal() throws {
+        let services = try makeServices()
+        let defaults = UserDefaults(suiteName: UUID().uuidString) ?? .standard
+        _ = try SharedRulesService(context: services.context, defaults: defaults)
+            .installBundledRulesIfNeeded()
+        let mobile = try services.accounts.create(name: "M-Pesa", kind: .mobileMoney)
+        let cash = try services.accounts.create(name: "Physical cash", kind: .cash)
+        try services.accounts.addIdentifier(value: "M-PESA", type: .sender, to: mobile)
+        let message =
+            "UKR6H33CKK Confirmed.on 27/11/26 at 6:55 PMWithdraw Ksh1,500.00 from 500108 - CELTEC COMM COMPANY LIMITED North Rift ELDORET CBD WEST New M-PESA balance is Ksh1,735.68. Transaction cost, Ksh29.00. Amount you can transact within the day is 498,500.00. Get a Lipa Na M-PESA Till online: https://m-pesaforbusiness.co.ke/"
+
+        let outcome = try services.ingest.ingest(text: message, sender: "M-PESA")
+        let transfer = try #require(try services.transfers.linkedTransfers().first)
+
+        #expect(outcome.status == .recorded)
+        #expect(transfer.outTransaction?.account?.id == mobile.id)
+        #expect(transfer.outTransaction?.amountMinor == 150_000)
+        #expect(transfer.outTransaction?.feeMinor == 2_900)
+        #expect(transfer.outTransaction?.payee == "CELTEC COMM COMPANY LIMITED North Rift ELDORET CBD WEST")
+        #expect(transfer.inTransaction?.account?.id == cash.id)
+        #expect(transfer.inTransaction?.amountMinor == 150_000)
+        #expect(try services.inbox.pending().isEmpty)
     }
 }
