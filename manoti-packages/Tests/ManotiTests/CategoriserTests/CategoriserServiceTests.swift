@@ -55,7 +55,7 @@ struct CategoriserServiceTests {
     func windowBoundaries() throws {
         let context = try makeContext()
         let categoriser = CategoriserService(context: context)
-        let transport = try category("Bus/Matatu", in: context)
+        let transport = try category("Public transport", in: context)
 
         let atStart = try categoriser.suggest(
             payee: "Stage",
@@ -239,7 +239,7 @@ struct CategoriserServiceTests {
         let context = try makeContext()
         let categoriser = CategoriserService(context: context)
         let lunch = try category("Lunch", in: context)
-        let transport = try category("Bus/Matatu", in: context)
+        let transport = try category("Public transport", in: context)
 
         let first = SmartRule(
             name: "First",

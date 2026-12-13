@@ -107,7 +107,7 @@ struct ShortcutsSetupView: View {
                     )
 
                     Text(
-                        "A bank receipt for a payment may name neither M-PESA nor KES. Add the bank's sender, or a phrase every receipt contains such as “has been received”, so the receipt reaches Manoti and can name the merchant."
+                        "A bank receipt for a payment may name neither the provider nor the currency. Add the bank's sender, or a phrase every receipt contains such as “has been received”, so the receipt reaches Manoti and can name the merchant."
                     )
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -135,7 +135,7 @@ struct ShortcutsSetupView: View {
                         number: 2,
                         title: "Find today’s messages",
                         detail:
-                            "Search Find Message in the action list. Set Date to today and Body contains mpesa or the name of your bank. Add a Read is true filter if you only want messages you have opened."
+                            "Search Find Message in the action list. Set Date to today and Body contains a word from your bank's alerts, or the sender name. Add a Read is true filter if you only want messages you have opened."
                     )
                     Step(
                         number: 3,

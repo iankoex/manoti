@@ -119,6 +119,61 @@ struct SeedTests {
         #expect(try context.fetchCount(FetchDescriptor<AppSettings>()) == 1)
     }
 
+    @Test("Seeding does not insert a starter group when its name already exists")
+    func existingNameBlocksStarter() throws {
+        let context = try makeContext()
+        let service = SeedService(context: context)
+        let custom = CategoryGroup(name: "Food", symbolName: "fork.knife", colorHex: "#123456")
+        custom.seedKey = "custom-food"
+        context.insert(custom)
+        try context.save()
+
+        try service.seedIfNeeded()
+
+        #expect(try context.fetch(FetchDescriptor<CategoryGroup>()).filter { $0.name == "Food" }.count == 1)
+        #expect(try context.fetchCount(FetchDescriptor<CategoryGroup>()) == 12)
+    }
+
+    @Test("Seeding collapses a duplicate seeded group")
+    func seedingRepairsDuplicateGroups() throws {
+        let context = try makeContext()
+        let service = SeedService(context: context)
+        try service.seedIfNeeded()
+
+        let duplicate = CategoryGroup(name: "Fees & Charges", symbolName: "percent", colorHex: "#8E8E93")
+        duplicate.seedKey = "fees-charges"
+        context.insert(duplicate)
+
+        let duplicateFees = SpendingCategory(name: "Bank fees", symbolName: "building.columns", colorHex: "#8E8E93")
+        duplicateFees.group = duplicate
+        context.insert(duplicateFees)
+        try context.save()
+
+        try service.seedIfNeeded()
+
+        #expect(
+            try context.fetch(FetchDescriptor<CategoryGroup>()).filter { $0.name == "Fees & Charges" }.count == 1
+        )
+    }
+
+    @Test("An archived built-in group survives the next seed")
+    func archivedBuiltInGroupSurvivesSeeding() throws {
+        let context = try makeContext()
+        let service = SeedService(context: context)
+        try service.seedIfNeeded()
+
+        let foods = try context.fetch(FetchDescriptor<CategoryGroup>()).filter { $0.name == "Food" }
+        let food = try #require(foods.first)
+        food.isArchived = true
+        try context.save()
+
+        try service.seedIfNeeded()
+
+        let after = try context.fetch(FetchDescriptor<CategoryGroup>()).filter { $0.name == "Food" }
+        #expect(after.count == 1)
+        #expect(after.first?.isArchived == true)
+    }
+
     @Test("Every seed colour is valid and every name is unique")
     func seedQuality() throws {
         let context = try makeContext()

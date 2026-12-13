@@ -45,8 +45,7 @@ struct LoanRowView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-
-            Spacer(minLength: ManotiSpacing.small)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             VStack(alignment: .trailing, spacing: 2) {
                 AmountText(loan.outstanding, style: .subheadline.weight(.semibold))
@@ -55,6 +54,7 @@ struct LoanRowView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
+            .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.vertical, 2)
         .foregroundStyle(loan.status == .settled ? .secondary : .primary)
@@ -116,6 +116,8 @@ struct LoanRowView: View {
         Text(text)
             .font(.caption2.weight(.semibold))
             .foregroundStyle(isWarning ? Color.white : Color.secondary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(

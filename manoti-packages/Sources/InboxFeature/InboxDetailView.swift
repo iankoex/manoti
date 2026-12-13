@@ -19,6 +19,7 @@ struct InboxDetailView: View {
     @Environment(LedgerService.self) private var ledgerService
     @Environment(InboxService.self) private var inboxService
     @Environment(TransferService.self) private var transferService
+    @Environment(LoanService.self) private var loanService
     @Environment(\.manotiAmountsHidden) private var amountsHidden
 
     @State private var state: EntryFormState
@@ -148,7 +149,7 @@ struct InboxDetailView: View {
 
     @ViewBuilder
     private var reviewLearningSection: some View {
-        if !entry.payee.isEmpty, !state.isTransferForm {
+        if !entry.payee.isEmpty, !state.isTransferForm, state.link != .loan {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Future learning")
                     .font(.caption.weight(.semibold))
@@ -296,6 +297,21 @@ struct InboxDetailView: View {
         do {
             if state.convertsToTransfer {
                 _ = try state.save(ledger: ledgerService, transfer: transferService)
+                dismiss()
+                return
+            }
+
+            if state.link == .loan {
+                _ = try state.save(ledger: ledgerService, loan: loanService)
+                try inboxService.confirm(
+                    entry,
+                    account: state.selectedAccount,
+                    category: nil,
+                    suggestedCategory: suggestedCategory,
+                    suggestedAccount: suggestedAccount,
+                    merchantLearning: merchantLearning,
+                    aliasMerchantKey: nil
+                )
                 dismiss()
                 return
             }

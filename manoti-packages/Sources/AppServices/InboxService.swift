@@ -189,10 +189,23 @@ public final class InboxService: Loggable {
         ]
     }
 
-    private func fallbackCategory(for kind: LedgerEntryKind) throws -> SpendingCategory? {
+    /// The starter "Uncategorised" or "Other income" row for one kind.
+    ///
+    /// A name repeated in another group is allowed now, so prefer the starter group and fall
+    /// back to any same-named row when the starter group was renamed or deleted.
+    nonisolated static func fallbackCategory(
+        in categories: [SpendingCategory],
+        for kind: LedgerEntryKind
+    ) -> SpendingCategory? {
         let name = kind == .income ? "Other income" : "Uncategorised"
-        let categories = try context.fetch(FetchDescriptor<SpendingCategory>())
-        return categories.first { $0.name == name && $0.kind == kind.categoryKind }
+        let seedKey = kind == .income ? "income" : "other"
+        let matches = categories.filter { $0.name == name && $0.kind == kind.categoryKind }
+
+        return matches.first { $0.group?.seedKey == seedKey } ?? matches.first
+    }
+
+    private func fallbackCategory(for kind: LedgerEntryKind) throws -> SpendingCategory? {
+        Self.fallbackCategory(in: try context.fetch(FetchDescriptor<SpendingCategory>()), for: kind)
     }
 
     /// The merchant's last manual split, if any, for the review form to offer.
@@ -236,6 +249,23 @@ public final class InboxService: Loggable {
 
         if let category, category.isArchived {
             throw InboxError.archivedCategory
+        }
+
+        // A loan entry is already complete: it has no category, learns no merchant and has no
+        // suggestion to score. Confirmation only files the account the person chose.
+        if entry.loan != nil {
+            do {
+                entry.account = account
+                entry.status = .confirmed
+
+                try context.save()
+            } catch {
+                context.rollback()
+                throw error
+            }
+
+            ManotiNotifications.postDataChanged()
+            return
         }
 
         // Read the shape before changing the entry. A split was already written by the form's

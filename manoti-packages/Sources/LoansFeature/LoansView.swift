@@ -6,6 +6,7 @@
 import AppModels
 import AppServices
 import Modifiers
+import QuickAddFeature
 import SwiftUI
 
 /// The loans list, pushed from Home without its own navigation stack.
@@ -42,7 +43,10 @@ public struct LoansView: View {
             }
         }
         .sheet(item: $formDirection) { direction in
-            LoanFormView(direction: direction)
+            AddEntryView(
+                startingMode: direction == .lent ? .expense : .income,
+                startingLink: .loan
+            )
         }
         .onManotiDataChange { reload() }
     }

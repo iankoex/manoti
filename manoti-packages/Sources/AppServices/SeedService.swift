@@ -18,11 +18,24 @@ public final class SeedService: Loggable {
         self.context = context
     }
 
+    /// - Parameter displayCurrencyCode: only applied when no settings row exists. The app passes
+    ///   the device's currency here; the default stays deterministic for tests.
     public func seedIfNeeded(displayCurrencyCode: String = CurrencyCatalog.defaultCurrency.code) throws {
         try seedSettings(displayCurrencyCode: displayCurrencyCode)
         try seedTaxonomy()
         try migrateCategoryKindsIfNeeded()
         try repairIncomeKindsIfNeeded()
+        do {
+            let repair = try CategoryService(context: context).repairDuplicateTaxonomy()
+            if repair.didChange {
+                log(
+                    "Category repair merged \(repair.mergedGroupCount) groups and \(repair.mergedCategoryCount) categories.",
+                    level: .info
+                )
+            }
+        } catch {
+            log("Category repair failed: \(error.localizedDescription)", level: .error)
+        }
         try seedParseRules()
         try seedSmartRules()
         try refreshBrandNeutralNames()
@@ -48,15 +61,19 @@ public final class SeedService: Loggable {
         // produce a second copy of the whole group.
         for group in existing where group.seedKey.isEmpty {
             if let seed = StarterTaxonomy.groups.first(where: {
-                $0.name.caseInsensitiveCompare(group.name) == .orderedSame
+                CategoryName.isSame($0.name, group.name)
             }) {
                 group.seedKey = seed.key
             }
         }
 
         let existingKeys = Set(existing.map(\.seedKey))
+        let existingNames = Set(existing.map { CategoryName.normalised($0.name) })
 
-        for (index, seed) in StarterTaxonomy.groups.enumerated() where !existingKeys.contains(seed.key) {
+        for (index, seed) in StarterTaxonomy.groups.enumerated()
+        where !existingKeys.contains(seed.key)
+            && !existingNames.contains(CategoryName.normalised(seed.name))
+        {
             let group = CategoryGroup(
                 name: seed.name,
                 symbolName: seed.symbolName,

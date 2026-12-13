@@ -128,7 +128,9 @@ let package = Package(
         ),
         .target(
             name: "LedgerFeature",
-            dependencies: ["AppModels", "AppServices", "Modifiers", "EntryFormFeature", "TransfersFeature"],
+            dependencies: [
+                "AppModels", "AppServices", "Modifiers", "EntryFormFeature", "TransfersFeature", "LoansFeature",
+            ],
             swiftSettings: swiftSettings
         ),
         .target(
@@ -181,7 +183,10 @@ let package = Package(
         ),
         .target(
             name: "LoansFeature",
-            dependencies: ["AppModels", "AppServices", "Modifiers", "AppPackageExtensions"],
+            dependencies: [
+                "AppModels", "AppServices", "Modifiers", "AppPackageExtensions", "QuickAddFeature",
+                "EntryFormFeature",
+            ],
             swiftSettings: swiftSettings
         ),
         .target(

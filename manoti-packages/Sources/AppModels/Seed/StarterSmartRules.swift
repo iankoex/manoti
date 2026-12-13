@@ -44,7 +44,7 @@ public enum StarterSmartRules {
                 timeEndMinutes: 9 * 60,
                 weekdays: weekdays
             ),
-            targetCategoryName: "Bus/Matatu",
+            targetCategoryName: "Public transport",
             confidenceBoost: 0.1
         ),
         SeedSmartRule(
@@ -71,7 +71,7 @@ public enum StarterSmartRules {
                 timeEndMinutes: 19 * 60 + 30,
                 weekdays: weekdays
             ),
-            targetCategoryName: "Bus/Matatu",
+            targetCategoryName: "Public transport",
             confidenceBoost: 0
         ),
         SeedSmartRule(

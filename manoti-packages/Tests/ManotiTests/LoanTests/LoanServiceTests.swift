@@ -326,4 +326,309 @@ struct LoanServiceTests {
         #expect(summary.receivable.minorUnits == 10_000)
         #expect(summary.missingRates == ["USD"])
     }
+
+    @Test("The balance is funded principal minus repayments")
+    func derivedBalance() throws {
+        let services = try makeServices()
+        let account = try services.accounts.create(
+            name: "M-Pesa", kind: .mobileMoney, openingBalanceMinor: 500_000)
+        let loan = try services.loans.create(
+            direction: .lent, counterparty: "Brenda", principalMinor: 100_000, account: account)
+
+        #expect(loan.fundedMinor == 100_000)
+        #expect(loan.repaidMinor == 0)
+        #expect(loan.outstandingMinor == 100_000)
+
+        try services.loans.addRepayment(to: loan, amountMinor: 40_000, account: account)
+
+        #expect(loan.fundedMinor == 100_000)
+        #expect(loan.repaidMinor == 40_000)
+        #expect(loan.outstandingMinor == 60_000)
+    }
+
+    @Test("Extra principal increases the balance without replacing the original")
+    func addPrincipalIncreasesOutstanding() throws {
+        let services = try makeServices()
+        let account = try services.accounts.create(
+            name: "M-Pesa", kind: .mobileMoney, openingBalanceMinor: 500_000)
+        let loan = try services.loans.create(
+            direction: .lent, counterparty: "Brenda", principalMinor: 100_000, account: account)
+
+        let topUp = try services.loans.addPrincipal(
+            to: loan, amountMinor: 25_000, account: account)
+
+        #expect(topUp.kind == .loanOut)
+        #expect(topUp.amountMinor == 25_000)
+        #expect(topUp.loan?.id == loan.id)
+        #expect(topUp.account?.id == account.id)
+        #expect(loan.principalMinor == 100_000)
+        #expect(loan.fundedMinor == 125_000)
+        #expect(loan.repaidMinor == 0)
+        #expect(loan.outstandingMinor == 125_000)
+        #expect(loan.entries?.count == 2)
+        #expect(account.balance.minorUnits == 375_000)
+    }
+
+    @Test("Extra principal on a borrowed loan is money received")
+    func addPrincipalBorrowed() throws {
+        let services = try makeServices()
+        let account = try services.accounts.create(
+            name: "M-Pesa", kind: .mobileMoney, openingBalanceMinor: 50_000)
+        let loan = try services.loans.create(
+            direction: .borrowed, counterparty: "Brian", principalMinor: 100_000, account: account)
+
+        let topUp = try services.loans.addPrincipal(
+            to: loan, amountMinor: 25_000, account: account)
+
+        #expect(topUp.kind == .loanIn)
+        #expect(loan.principalMinor == 100_000)
+        #expect(loan.fundedMinor == 125_000)
+        #expect(loan.outstandingMinor == 125_000)
+        #expect(account.balance.minorUnits == 175_000)
+    }
+
+    @Test("Repayments still reduce outstanding after principal is added")
+    func repaymentAfterPrincipalIncrease() throws {
+        let services = try makeServices()
+        let account = try services.accounts.create(
+            name: "M-Pesa", kind: .mobileMoney, openingBalanceMinor: 50_000)
+        let loan = try services.loans.create(
+            direction: .borrowed, counterparty: "Brian", principalMinor: 100_000, account: account)
+
+        try services.loans.addPrincipal(to: loan, amountMinor: 50_000, account: account)
+        try services.loans.addRepayment(to: loan, amountMinor: 30_000, account: account)
+
+        #expect(loan.fundedMinor == 150_000)
+        #expect(loan.repaidMinor == 30_000)
+        #expect(loan.outstandingMinor == 120_000)
+        #expect(loan.status == .open)
+        // Borrowed 150,000 in, repaid 30,000 out, on top of the 50,000 opening balance.
+        #expect(account.balance.minorUnits == 170_000)
+    }
+
+    @Test("A loan without principal entries falls back to its stored principal")
+    func legacyLoanFallsBackToStoredPrincipal() throws {
+        let services = try makeServices()
+        let loan = Loan(direction: .lent, counterparty: "Legacy", principalMinor: 80_000)
+        services.context.insert(loan)
+        try services.context.save()
+
+        #expect(loan.entries?.isEmpty ?? true)
+        #expect(loan.fundedMinor == 80_000)
+        #expect(loan.repaidMinor == 0)
+        #expect(loan.outstandingMinor == 80_000)
+    }
+
+    @Test("Adding principal reopens a settled loan")
+    func addPrincipalReopensSettledLoan() throws {
+        let services = try makeServices()
+        let account = try services.accounts.create(
+            name: "M-Pesa", kind: .mobileMoney, openingBalanceMinor: 50_000)
+        let loan = try services.loans.create(
+            direction: .borrowed, counterparty: "Brian", principalMinor: 100_000, account: account)
+        try services.loans.addRepayment(to: loan, amountMinor: 100_000, account: account)
+
+        #expect(loan.status == .settled)
+        #expect(loan.outstandingMinor == 0)
+
+        let topUp = try services.loans.addPrincipal(
+            to: loan, amountMinor: 50_000, account: account)
+
+        #expect(topUp.kind == .loanIn)
+        #expect(loan.status == .open)
+        #expect(loan.fundedMinor == 150_000)
+        #expect(loan.repaidMinor == 100_000)
+        #expect(loan.outstandingMinor == 50_000)
+        #expect(try services.loans.fetchLoans(includeSettled: false).map(\.id) == [loan.id])
+    }
+
+    @Test("Adding principal validates the amount, account and currency before inserting")
+    func addPrincipalValidation() throws {
+        let services = try makeServices()
+        let account = try services.accounts.create(
+            name: "M-Pesa", kind: .mobileMoney, openingBalanceMinor: 500_000)
+        let usd = try services.accounts.create(
+            name: "USD Bank", kind: .bank, currencyCode: "USD", openingBalanceMinor: 100_000)
+        let loan = try services.loans.create(
+            direction: .lent, counterparty: "Brenda", principalMinor: 100_000, account: account)
+
+        #expect(throws: LoanError.invalidAmount) {
+            try services.loans.addPrincipal(to: loan, amountMinor: 0, account: account)
+        }
+        #expect(throws: LoanError.invalidAmount) {
+            try services.loans.addPrincipal(to: loan, amountMinor: -5, account: account)
+        }
+        #expect(throws: LoanError.currencyMismatch) {
+            try services.loans.addPrincipal(to: loan, amountMinor: 10_000, account: usd)
+        }
+
+        #expect(loan.entries?.count == 1)
+        #expect(loan.fundedMinor == 100_000)
+        #expect(loan.outstandingMinor == 100_000)
+
+        try services.accounts.archive(account)
+
+        #expect(throws: LoanError.archivedAccount) {
+            try services.loans.addPrincipal(to: loan, amountMinor: 10_000, account: account)
+        }
+        #expect(loan.entries?.count == 1)
+    }
+
+    @Test("A legacy loan keeps its original principal across repeated increases")
+    func addPrincipalOnLegacyLoanKeepsOriginalPrincipal() throws {
+        let services = try makeServices()
+        let account = try services.accounts.create(
+            name: "M-Pesa", kind: .mobileMoney, openingBalanceMinor: 500_000)
+
+        let legacy = Loan(direction: .lent, counterparty: "Legacy", principalMinor: 80_000)
+        services.context.insert(legacy)
+        try services.context.save()
+
+        let topUp = try services.loans.addPrincipal(
+            to: legacy, amountMinor: 25_000, account: account)
+
+        #expect(topUp.kind == .loanOut)
+        #expect(legacy.principalMinor == 80_000)
+        #expect(legacy.fundedMinor == 105_000)
+        #expect(legacy.outstandingMinor == 105_000)
+        #expect(account.balance.minorUnits == 475_000)
+
+        try services.loans.addPrincipal(to: legacy, amountMinor: 10_000, account: account)
+
+        #expect(legacy.principalMinor == 80_000)
+        #expect(legacy.fundedMinor == 115_000)
+        #expect(legacy.outstandingMinor == 115_000)
+        #expect(account.balance.minorUnits == 465_000)
+
+        let normal = try services.loans.create(
+            direction: .lent, counterparty: "Brenda", principalMinor: 100_000, account: account)
+        try services.loans.addPrincipal(to: normal, amountMinor: 25_000, account: account)
+
+        #expect(normal.principalMinor == 100_000)
+        #expect(normal.fundedMinor == 125_000)
+        #expect(normal.outstandingMinor == 125_000)
+    }
+
+    @Test("A legacy top-up equal to the original still counts")
+    func legacyTopUpEqualToOriginalCounts() throws {
+        let services = try makeServices()
+        let account = try services.accounts.create(
+            name: "M-Pesa", kind: .mobileMoney, openingBalanceMinor: 500_000)
+
+        let startedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let legacy = Loan(
+            direction: .lent, counterparty: "Legacy", principalMinor: 80_000, startedAt: startedAt)
+        services.context.insert(legacy)
+        try services.context.save()
+
+        let topUp = try services.loans.addPrincipal(
+            to: legacy,
+            amountMinor: 80_000,
+            account: account,
+            occurredAt: startedAt.addingTimeInterval(86_400)
+        )
+
+        #expect(topUp.amountMinor == 80_000)
+        #expect(legacy.principalMinor == 80_000)
+        #expect(legacy.fundedMinor == 160_000)
+        #expect(legacy.outstandingMinor == 160_000)
+        #expect(account.balance.minorUnits == 420_000)
+    }
+
+    @Test("A normal top-up equal to the original adds on top of the creation entry")
+    func normalTopUpEqualToOriginalAddsOnTop() throws {
+        let services = try makeServices()
+        let account = try services.accounts.create(
+            name: "M-Pesa", kind: .mobileMoney, openingBalanceMinor: 500_000)
+        let loan = try services.loans.create(
+            direction: .lent, counterparty: "Brenda", principalMinor: 80_000, account: account)
+
+        try services.loans.addPrincipal(
+            to: loan,
+            amountMinor: 80_000,
+            account: account,
+            occurredAt: loan.startedAt.addingTimeInterval(86_400)
+        )
+
+        #expect(loan.principalMinor == 80_000)
+        #expect(loan.fundedMinor == 160_000)
+        #expect(loan.outstandingMinor == 160_000)
+        #expect(account.balance.minorUnits == 340_000)
+    }
+
+    @Test("Principal entries order by occurredAt, then createdAt, and exclude repayments")
+    func principalEntriesOrderChronologically() throws {
+        let services = try makeServices()
+        let account = try services.accounts.create(
+            name: "M-Pesa", kind: .mobileMoney, openingBalanceMinor: 500_000)
+        let loan = Loan(direction: .lent, counterparty: "Legacy", principalMinor: 100_000)
+        services.context.insert(loan)
+
+        let occurredAt = Date(timeIntervalSince1970: 1_700_000_000)
+
+        let later = LedgerEntry(kind: .loanOut, amountMinor: 20_000, occurredAt: occurredAt)
+        later.createdAt = occurredAt.addingTimeInterval(60)
+        later.account = account
+        later.loan = loan
+        services.context.insert(later)
+
+        let earlier = LedgerEntry(kind: .loanOut, amountMinor: 10_000, occurredAt: occurredAt)
+        earlier.createdAt = occurredAt.addingTimeInterval(30)
+        earlier.account = account
+        earlier.loan = loan
+        services.context.insert(earlier)
+
+        let repayment = LedgerEntry(kind: .loanRepaymentIn, amountMinor: 5_000, occurredAt: occurredAt)
+        repayment.createdAt = occurredAt.addingTimeInterval(10)
+        repayment.account = account
+        repayment.loan = loan
+        services.context.insert(repayment)
+
+        try services.context.save()
+
+        #expect(loan.principalEntries.map(\.id) == [earlier.id, later.id])
+        #expect(loan.firstPrincipalEntry?.id == earlier.id)
+        #expect(loan.fundedMinor == 130_000)
+    }
+
+    @Test("Soft-deleted entries do not count towards funded or repaid")
+    func softDeletedEntriesIgnored() throws {
+        let services = try makeServices()
+        let account = try services.accounts.create(
+            name: "M-Pesa", kind: .mobileMoney, openingBalanceMinor: 500_000)
+        let loan = try services.loans.create(
+            direction: .lent, counterparty: "Brenda", principalMinor: 100_000, account: account)
+
+        let topUp = try services.loans.addPrincipal(
+            to: loan, amountMinor: 50_000, account: account)
+        let repayment = try services.loans.addRepayment(
+            to: loan, amountMinor: 30_000, account: account)
+
+        #expect(loan.fundedMinor == 150_000)
+        #expect(loan.repaidMinor == 30_000)
+
+        topUp.isSoftDeleted = true
+        repayment.isSoftDeleted = true
+        try services.context.save()
+
+        #expect(loan.fundedMinor == 100_000)
+        #expect(loan.repaidMinor == 0)
+        #expect(loan.outstandingMinor == 100_000)
+    }
+
+    @Test("Adding principal to a deleted loan is rejected")
+    func addPrincipalRejectsDeletedLoan() throws {
+        let services = try makeServices()
+        let account = try services.accounts.create(
+            name: "M-Pesa", kind: .mobileMoney, openingBalanceMinor: 500_000)
+        let loan = try services.loans.create(
+            direction: .lent, counterparty: "Brenda", principalMinor: 100_000, account: account)
+        try services.loans.delete(loan)
+
+        #expect(throws: LoanError.deletedLoan) {
+            try services.loans.addPrincipal(to: loan, amountMinor: 10_000, account: account)
+        }
+        #expect(loan.entries?.count == 1)
+        #expect(loan.status == .open)
+    }
 }

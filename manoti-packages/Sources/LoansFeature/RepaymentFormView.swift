@@ -5,6 +5,7 @@
 
 import AppModels
 import AppServices
+import EntryFormFeature
 import Modifiers
 import SwiftUI
 
@@ -15,34 +16,95 @@ public struct RepaymentFormView: View {
     @Environment(LoanService.self) private var loanService
     @Environment(\.manotiAmountsHidden) private var amountsHidden
 
-    @Bindable private var state: RepaymentFormState
+    @State private var state: RepaymentFormState
+    @State private var amountEntry: AmountEntryController
     @State private var errorMessage: String?
+    @FocusState private var isNoteFocused: Bool
 
+    /// Starts the amount keypad in the same frame the sheet appears.
     public init(loan: Loan) {
-        _state = Bindable(RepaymentFormState(loan: loan))
+        let state = RepaymentFormState(loan: loan)
+        let controller = AmountEntryController()
+        controller.begin(
+            .amount,
+            text: state.amountText,
+            currency: loan.currency,
+            allowsNegative: false
+        )
+        _state = State(initialValue: state)
+        _amountEntry = State(initialValue: controller)
     }
 
     public var body: some View {
+        @Bindable var state = state
+
         NavigationStack {
-            Form {
-                Section {
-                    LabeledContent("Outstanding") {
-                        AmountText(state.outstanding, style: .body.weight(.semibold))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Outstanding")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+
+                        AmountText(
+                            state.outstanding,
+                            style: .system(size: 32, weight: .semibold, design: .rounded)
+                        )
                     }
-                }
 
-                Section("Amount") {
-                    LabeledContent("Repayment") {
-                        HStack(spacing: ManotiSpacing.small) {
-                            Text(state.loan.currency.code)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                    AmountEntryField(
+                        controller: amountEntry,
+                        amountText: $state.amountText,
+                        feeText: $state.feeText,
+                        currency: state.loan.currency,
+                        allowsNegative: false,
+                        onActivate: beginAmountEntry
+                    )
 
-                            TextField("0.00", text: $state.amountText)
-                                .decimalKeyboard()
-                                .multilineTextAlignment(.trailing)
-                                .monospacedDigit()
+                    if let remaining = state.remainingPreview {
+                        FormCard {
+                            HStack {
+                                Text("Remaining after")
+
+                                Spacer(minLength: 12)
+
+                                Text(AmountMask.money(remaining, hidden: amountsHidden))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                            .formRow()
                         }
+                    }
+
+                    AccountChipPicker(
+                        title: "From",
+                        accounts: state.eligibleAccounts,
+                        selection: $state.selectedAccountID,
+                        emptyMessage: "Add a \(state.loan.currency.code) account for this loan."
+                    )
+
+                    FormCard {
+                        HStack {
+                            Text("Date")
+
+                            Spacer(minLength: 12)
+
+                            DatePicker(
+                                "",
+                                selection: $state.occurredAt,
+                                displayedComponents: .date
+                            )
+                            .labelsHidden()
+                        }
+                        .formRow()
+
+                        Divider()
+                            .padding(.leading, 14)
+
+                        TextField("Optional note", text: $state.note, axis: .vertical)
+                            .lineLimit(1...3)
+                            .focused($isNoteFocused)
+                            .formRow()
                     }
 
                     if let message = state.validationMessage {
@@ -50,34 +112,22 @@ public struct RepaymentFormView: View {
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
-
-                    if let remaining = state.remainingPreview {
-                        LabeledContent("Remaining after") {
-                            Text(AmountMask.money(remaining, hidden: amountsHidden))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
-                    }
                 }
-
-                Section("From") {
-                    Picker("Account", selection: $state.selectedAccountID) {
-                        if state.eligibleAccounts.isEmpty {
-                            Text("No \(state.loan.currency.code) accounts").tag(UUID?.none)
-                        } else {
-                            ForEach(state.eligibleAccounts) { account in
-                                Text("\(account.displayName) · \(account.currency.code)")
-                                    .tag(Optional(account.id))
-                            }
-                        }
-                    }
-
-                    DatePicker("Date", selection: $state.occurredAt, displayedComponents: .date)
-
-                    TextField("Optional note", text: $state.note, axis: .vertical)
-                        .lineLimit(2...4)
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: isNoteFocused) { _, focused in
+                if focused {
+                    amountEntry.dismiss()
                 }
             }
+            .amountKeypad(
+                controller: amountEntry,
+                title: amountTitle(for:),
+                onApply: { target, text in setAmountText(text, for: target) }
+            )
             .navigationTitle("Add repayment")
             .navigationBarTitleDisplayModeInlineCompatRepayment()
             .toolbar {
@@ -106,6 +156,54 @@ public struct RepaymentFormView: View {
                 state.reload(accountService: accountService)
             }
         }
+    }
+
+    private func amountTitle(for target: AmountEntryController.Target) -> String {
+        switch target {
+            case .fee:
+                return "Fee"
+            default:
+                return "Repayment"
+        }
+    }
+
+    private func amountText(for target: AmountEntryController.Target) -> String {
+        switch target {
+            case .fee:
+                return state.feeText
+            default:
+                return state.amountText
+        }
+    }
+
+    /// The keypad's calculator text is already sanitised, so it is written straight through.
+    private func setAmountText(_ text: String, for target: AmountEntryController.Target) {
+        switch target {
+            case .amount:
+                state.amountText = text
+            case .fee:
+                state.feeText = text
+            default:
+                break
+        }
+    }
+
+    private func beginAmountEntry(_ target: AmountEntryController.Target) {
+        guard amountEntry.active != target else {
+            return
+        }
+
+        if let previous = amountEntry.finish(commit: true) {
+            setAmountText(previous.1, for: previous.0)
+        }
+
+        isNoteFocused = false
+        amountEntry.begin(
+            target,
+            text: amountText(for: target),
+            currency: state.loan.currency,
+            allowsNegative: false
+        )
     }
 
     private func save() {

@@ -12,44 +12,50 @@ private enum TransferField: Hashable {
     case note
 }
 
-private enum TransferAmountTarget: Hashable {
-    case amount
-    case fee
-    case received
-}
-
 /// Transfer form laid out like the expense and income forms: amount first, account chips,
-/// then an optional details section. The shared calculator keypad edits the amount fields.
+/// then an optional details section. The shared amount components own the fields and keypad.
 public struct TransferFormView: View {
     @Bindable private var state: TransferFormState
     @Environment(\.manotiAmountsHidden) private var amountsHidden
     @FocusState private var focusedField: TransferField?
 
-    @State private var activeAmount: TransferAmountTarget?
-    @State private var calculator = AmountCalculator(
-        text: "",
-        currency: CurrencyCatalog.defaultCurrency
-    )
-    @State private var calculatorInitialText = ""
+    @State private var amountEntry: AmountEntryController
 
     public init(state: TransferFormState) {
         _state = Bindable(state)
+
+        // Open in the same frame the transfer form appears, so switching from the payment
+        // form does not remove the keypad for a frame before `.task` reopens it.
+        let amountEntry = AmountEntryController()
+        amountEntry.begin(
+            .amount,
+            text: state.amountText,
+            currency: state.fromAccount?.currency ?? CurrencyCatalog.defaultCurrency,
+            allowsNegative: false
+        )
+        _amountEntry = State(initialValue: amountEntry)
     }
 
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 amountDisplay
-                accountPicker(
+
+                AccountChipPicker(
                     title: "From",
                     accounts: state.activeAccounts,
-                    selection: $state.fromID
+                    selection: $state.fromID,
+                    emptyMessage: "Add an account first."
                 )
-                accountPicker(
+
+                AccountChipPicker(
                     title: "To",
-                    accounts: state.availableTargets,
-                    selection: $state.toID
+                    accounts: state.activeAccounts,
+                    selection: $state.toID,
+                    disabledID: state.fromID,
+                    emptyMessage: "Add another account to transfer to."
                 )
+
                 detailsSection
 
                 if let preview = state.balancePreview {
@@ -61,143 +67,80 @@ public struct TransferFormView: View {
             .padding(.bottom, 24)
         }
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let target = activeAmount {
-                CalculatorKeypad(
-                    title: amountTitle(for: target),
-                    calculator: $calculator,
-                    onCancel: cancelAmountEntry,
-                    onConfirm: commitAmountEntry
-                )
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
-        .task {
-            beginAmountEntry(.amount)
-        }
+        .amountKeypad(
+            controller: amountEntry,
+            title: amountTitle(for:),
+            onApply: { target, text in setAmountText(text, for: target) }
+        )
         .onChange(of: state.fromID) { _, _ in
             if state.toID == state.fromID {
                 state.toID = state.availableTargets.first?.id
             }
 
-            if let active = activeAmount, active != .received {
-                activeAmount = nil
-                beginAmountEntry(active)
+            // The fee is taken from the sending account, so both sides follow From.
+            if let target = amountEntry.active, target == .amount || target == .fee {
+                amountEntry.refreshCurrency(amountCurrency(for: target))
             }
         }
         .onChange(of: state.toID) { _, _ in
-            if activeAmount == .received {
-                activeAmount = nil
-                beginAmountEntry(.received)
+            if amountEntry.active == .received {
+                amountEntry.refreshCurrency(amountCurrency(for: .received))
             }
         }
         .onChange(of: state.requiresConvertedAmount) { _, needsAmount in
-            if !needsAmount, activeAmount == .received {
-                activeAmount = nil
-                beginAmountEntry(.amount)
-            }
-        }
-        .onChange(of: calculator.formText) { _, _ in
-            guard let target = activeAmount, calculator.errorMessage == nil else {
+            guard !needsAmount, amountEntry.active == .received else {
                 return
             }
 
-            setAmountText(calculator.formText, for: target)
+            if let finished = amountEntry.finish(commit: true) {
+                setAmountText(finished.1, for: finished.0)
+            } else {
+                amountEntry.dismiss()
+            }
+
+            beginAmountEntry(.amount)
         }
         .onChange(of: focusedField) { _, field in
-            if field != nil, activeAmount != nil {
-                finishActiveAmount(commit: true)
+            guard field != nil else {
+                return
             }
+
+            amountEntry.dismiss()
         }
-        .animation(.snappy(duration: 0.25), value: activeAmount)
     }
 
     private var amountDisplay: some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(state.fromAccount?.currency.code ?? CurrencyCatalog.defaultCurrency.code)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-
-                Button {
-                    beginAmountEntry(.amount)
-                } label: {
-                    Text(amountText(state.amountText))
-                        .font(.system(size: 52, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .minimumScaleFactor(0.5)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
-                        .overlay(alignment: .bottom) {
-                            if activeAmount == .amount {
-                                Rectangle()
-                                    .frame(height: 2)
-                                    .foregroundStyle(.tint)
-                            }
-                        }
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Amount")
-                .accessibilityValue(amountText(state.amountText))
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            VStack(alignment: .trailing, spacing: 8) {
-                compactAmountButton(title: "Fee", text: state.feeText, target: .fee)
-
-                if state.requiresConvertedAmount {
-                    compactAmountButton(title: "Received", text: state.receivedText, target: .received)
-                }
-            }
-        }
+        AmountEntryField(
+            controller: amountEntry,
+            amountText: $state.amountText,
+            feeText: $state.feeText,
+            currency: state.fromAccount?.currency ?? CurrencyCatalog.defaultCurrency,
+            secondary: receivedAmountField,
+            allowsNegative: false,
+            onActivate: beginAmountEntry
+        )
         .id("amount-anchor")
     }
 
-    private func compactAmountButton(
-        title: String,
-        text: String,
-        target: TransferAmountTarget
-    ) -> some View {
-        let isActive = activeAmount == target
-        let value = amountText(text)
-
-        return Button {
-            beginAmountEntry(target)
-        } label: {
-            HStack(spacing: 5) {
-                Text(title)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-
-                Text(value)
-                    .font(.caption.weight(.semibold))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .foregroundStyle(isActive ? .primary : .secondary)
-                    .frame(minWidth: 34, alignment: .trailing)
-            }
-            .padding(.horizontal, 9)
-            .frame(minHeight: 36)
-            .background(
-                isActive ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.10),
-                in: .capsule
-            )
-            .overlay {
-                Capsule()
-                    .strokeBorder(isActive ? Color.accentColor : .clear, lineWidth: 1.5)
-            }
-            .contentShape(.rect)
+    /// The received amount shares the trailing column with the fee, as it always has.
+    private var receivedAmountField: AnyView? {
+        guard state.requiresConvertedAmount else {
+            return nil
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(title), \(value)")
+
+        return AnyView(
+            SecondaryAmountField(
+                label: "Received",
+                text: $state.receivedText,
+                currency: state.toAccount?.currency ?? CurrencyCatalog.defaultCurrency,
+                isActive: amountEntry.active == .received,
+                style: .capsule,
+                onTap: { beginAmountEntry(.received) }
+            )
+        )
     }
 
-    private func amountText(_ text: String) -> String {
-        text.isEmpty ? "0" : AmountEntry.groupedText(text)
-    }
-
-    private func amountText(for target: TransferAmountTarget) -> String {
+    private func amountText(for target: AmountEntryController.Target) -> String {
         switch target {
             case .amount:
                 return state.amountText
@@ -205,19 +148,21 @@ public struct TransferFormView: View {
                 return state.feeText
             case .received:
                 return state.receivedText
+            case .counterpart, .line:
+                return ""
         }
     }
 
-    private func amountCurrency(for target: TransferAmountTarget) -> Currency {
+    private func amountCurrency(for target: AmountEntryController.Target) -> Currency {
         switch target {
-            case .amount, .fee:
-                return state.fromAccount?.currency ?? CurrencyCatalog.defaultCurrency
             case .received:
                 return state.toAccount?.currency ?? CurrencyCatalog.defaultCurrency
+            case .amount, .fee, .counterpart, .line:
+                return state.fromAccount?.currency ?? CurrencyCatalog.defaultCurrency
         }
     }
 
-    private func amountTitle(for target: TransferAmountTarget) -> String {
+    private func amountTitle(for target: AmountEntryController.Target) -> String {
         switch target {
             case .amount:
                 return "Amount"
@@ -225,13 +170,16 @@ public struct TransferFormView: View {
                 return "Fee"
             case .received:
                 return "Received"
+            case .counterpart, .line:
+                return "Amount"
         }
     }
 
-    private func setAmountText(_ text: String, for target: TransferAmountTarget) {
+    private func setAmountText(_ text: String, for target: AmountEntryController.Target) {
         let sanitised = AmountEntry.sanitisedText(
             text,
-            exponent: amountCurrency(for: target).exponent
+            exponent: amountCurrency(for: target).exponent,
+            allowsNegative: false
         )
 
         switch target {
@@ -241,78 +189,27 @@ public struct TransferFormView: View {
                 state.feeText = sanitised
             case .received:
                 state.receivedText = sanitised
+            case .counterpart, .line:
+                return
         }
     }
 
-    private func beginAmountEntry(_ target: TransferAmountTarget) {
-        guard activeAmount != target else {
+    private func beginAmountEntry(_ target: AmountEntryController.Target) {
+        guard amountEntry.active != target else {
             return
         }
 
-        finishActiveAmount(commit: true)
+        if let previous = amountEntry.finish(commit: true) {
+            setAmountText(previous.1, for: previous.0)
+        }
+
         focusedField = nil
-
-        let text = amountText(for: target)
-        calculatorInitialText = text
-        calculator = AmountCalculator(
-            text: text,
-            currency: amountCurrency(for: target)
+        amountEntry.begin(
+            target,
+            text: amountText(for: target),
+            currency: amountCurrency(for: target),
+            allowsNegative: false
         )
-        activeAmount = target
-    }
-
-    private func finishActiveAmount(commit: Bool) {
-        guard let target = activeAmount else {
-            return
-        }
-
-        if commit {
-            if let text = calculator.finish() {
-                setAmountText(text, for: target)
-            }
-        } else {
-            setAmountText(calculatorInitialText, for: target)
-        }
-
-        activeAmount = nil
-    }
-
-    private func commitAmountEntry() {
-        finishActiveAmount(commit: true)
-    }
-
-    private func cancelAmountEntry() {
-        finishActiveAmount(commit: false)
-    }
-
-    private func accountPicker(
-        title: String,
-        accounts: [Account],
-        selection: Binding<UUID?>
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            if accounts.isEmpty {
-                Text(title == "To" ? "Add another account to transfer to." : "Add an account first.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(accounts) { account in
-                            AccountChip(account: account, isSelected: selection.wrappedValue == account.id)
-                                .onTapGesture {
-                                    selection.wrappedValue = account.id
-                                }
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-            }
-        }
     }
 
     private var detailsSection: some View {
@@ -321,7 +218,7 @@ public struct TransferFormView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
-            VStack(spacing: 0) {
+            FormCard {
                 HStack {
                     Text("Date")
                         .font(.subheadline)
@@ -335,8 +232,7 @@ public struct TransferFormView: View {
                     )
                     .labelsHidden()
                 }
-                .padding(.horizontal, 14)
-                .frame(minHeight: 46)
+                .formRow()
 
                 Divider()
                     .padding(.leading, 14)
@@ -355,7 +251,6 @@ public struct TransferFormView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
             }
-            .background(.quaternary.opacity(0.25), in: .rect(cornerRadius: 14))
         }
     }
 

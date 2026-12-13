@@ -8,7 +8,14 @@ import Foundation
 /// Supported currencies. Exponents are code, never user data: changing one would
 /// silently rescale every stored amount for that currency.
 nonisolated public enum CurrencyCatalog {
+    /// The app's base currency: the currency investments are kept in, and the last-resort
+    /// fallback for a tokenless amount. Data-model defaults use it, so changing it would
+    /// rescale or reject existing rows.
     public static let defaultCurrency = Currency.kes
+
+    /// Used only when a device's currency is not one Manoti supports. Deliberately not KES,
+    /// so a new install outside Kenya does not silently start in shillings.
+    public static let neutralFallback = Currency.usd
 
     public static let supported: [Currency] = [
         Currency(code: "KES", exponent: 2),
@@ -34,6 +41,18 @@ nonisolated public enum CurrencyCatalog {
         Currency(code: "LYD", exponent: 3),
         Currency(code: "IQD", exponent: 3),
     ]
+
+    /// The currency a new install should start in, taken from the device's region.
+    ///
+    /// Only used when no settings row exists yet: a stored display currency is never
+    /// replaced. An unsupported or missing device currency falls back to `defaultCurrency`.
+    public static func localeDefault(for locale: Locale = .current) -> Currency {
+        guard let code = locale.currency?.identifier, isKnown(code) else {
+            return neutralFallback
+        }
+
+        return currency(for: code)
+    }
 
     public static func currency(for code: String) -> Currency {
         let normalised = normalizedCode(code)

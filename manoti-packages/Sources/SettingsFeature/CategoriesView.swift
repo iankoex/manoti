@@ -16,6 +16,8 @@ struct CategoriesView: View {
 
     @State private var groups: [CategoryGroup] = []
     @State private var editorTarget: CategoryEditorTarget?
+    @State private var moveTarget: CategoryMoveTarget?
+    @State private var pendingDeletion: SpendingCategory?
     @State private var errorMessage: String?
 
     var body: some View {
@@ -58,6 +60,28 @@ struct CategoriesView: View {
                 categories: groups.flatMap(\.sortedCategories),
                 displayCurrency: appService.displayCurrency
             )
+        }
+        .sheet(item: $moveTarget) { target in
+            MoveCategorySheet(
+                category: target.category,
+                groups: groups.filter { !$0.isArchived }
+            )
+        }
+        .confirmationDialog(
+            "Delete category?",
+            isPresented: Binding(
+                get: { pendingDeletion != nil },
+                set: { if !$0 { pendingDeletion = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingDeletion
+        ) { category in
+            Button("Delete", role: .destructive) {
+                delete(category)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { category in
+            Text("Delete \(category.name)? \(deletionMessage(for: category))")
         }
         .alert(
             "Could not update category",
@@ -110,7 +134,9 @@ struct CategoriesView: View {
         } header: {
             Text("Archived")
         } footer: {
-            Text("Archived categories keep their history but are hidden from pickers and suggestions.")
+            Text(
+                "Archived categories with no transactions can be deleted. Categories with transactions stay archived so their history is kept."
+            )
         }
     }
 
@@ -126,10 +152,24 @@ struct CategoriesView: View {
                 Button("Unarchive", systemImage: "tray.and.arrow.up") {
                     setArchived(category, false)
                 }
+
+                if !category.hasLedgerLines {
+                    Button("Delete", systemImage: "trash", role: .destructive) {
+                        pendingDeletion = category
+                    }
+                }
             } else if category.group?.isArchived != true {
                 Button("Archive", systemImage: "archivebox", role: .destructive) {
                     setArchived(category, true)
                 }
+            }
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            if !category.isArchived, category.group?.isArchived != true {
+                Button("Move", systemImage: "folder") {
+                    moveTarget = CategoryMoveTarget(category: category)
+                }
+                .tint(.blue)
             }
         }
     }
@@ -167,7 +207,42 @@ struct CategoriesView: View {
         }
     }
 
+    private func delete(_ category: SpendingCategory) {
+        do {
+            try categoryService.deleteCategory(category)
+            reload()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func deletionMessage(for category: SpendingCategory) -> String {
+        let preview = categoryService.deletionPreview(for: category)
+        var parts = ["This cannot be undone."]
+        var detached: [String] = []
+
+        if preview.detachedEnvelopeCount > 0 {
+            detached.append("\(preview.detachedEnvelopeCount) budget envelope(s)")
+        }
+        if preview.detachedFundCount > 0 {
+            detached.append("\(preview.detachedFundCount) sinking fund(s)")
+        }
+        if preview.detachedRuleCount > 0 {
+            detached.append("\(preview.detachedRuleCount) rule(s)")
+        }
+        if preview.detachedMemoryCount > 0 {
+            detached.append("\(preview.detachedMemoryCount) merchant memory record(s)")
+        }
+
+        if !detached.isEmpty {
+            parts.append("\(detached.joined(separator: ", ")) will no longer have a category.")
+        }
+
+        return parts.joined(separator: " ")
+    }
+
     private func reload() {
+        _ = try? categoryService.repairDuplicateTaxonomy()
         groups = (try? categoryService.fetchAllGroups()) ?? []
     }
 }
@@ -203,6 +278,12 @@ private struct CategoryRow: View {
                         colour: .secondary
                     )
                 }
+
+                if category.group?.isArchived == true, !category.isArchived {
+                    Text("Group archived")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Spacer(minLength: 0)
@@ -224,4 +305,9 @@ private struct CategoryRow: View {
 private struct CategoryEditorTarget: Identifiable {
     let id = UUID()
     let category: SpendingCategory?
+}
+
+private struct CategoryMoveTarget: Identifiable {
+    let id = UUID()
+    let category: SpendingCategory
 }

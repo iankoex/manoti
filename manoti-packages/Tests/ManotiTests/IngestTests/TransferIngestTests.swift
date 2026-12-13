@@ -106,7 +106,7 @@ struct TransferIngestTests {
         #expect(try entries(services).count == 2)
     }
 
-    @Test("A delayed M-PESA message joins its bank transfer instead of leaving two Inbox rows")
+    @Test("A bank transfer without the phone number is spending, not a transfer")
     func delayedCounterpartWithoutPhoneIdentifier() throws {
         let services = try makeServices()
         _ = try accounts(services, phone: nil)
@@ -119,21 +119,30 @@ struct TransferIngestTests {
         #expect(bank.status == .needsReview)
         #expect(try services.inbox.pending().count == 1)
 
+        let stored = try #require(try entries(services).first)
+        #expect(stored.kind == .expense)
+        #expect(try services.transfers.linkedTransfers().isEmpty)
+
         _ = try services.ingest.ingest(text: mpesaIn, sender: "M-PESA")
 
-        #expect(try services.transfers.linkedTransfers().count == 1)
-        #expect(try services.inbox.pending().isEmpty)
+        // The wallet receipt is a transfer in waiting for its other side. The bank leg is
+        // spending because nothing proved the destination was the person's wallet, so the two
+        // are not paired.
+        #expect(try services.transfers.linkedTransfers().isEmpty)
         #expect(try entries(services).count == 2)
     }
 
-    @Test("Bank only without a matching phone stays unpaired")
+    @Test("Bank only without a matching phone is left as spending")
     func bankOnlyUnmatched() throws {
         let services = try makeServices()
         _ = try accounts(services, phone: nil)
 
         let outcome = try services.ingest.ingest(text: bankOut, sender: "IM BANK")
         #expect(outcome.status == .needsReview)
-        #expect(try services.transfers.unpairedLegs().count == 1)
+        #expect(try services.transfers.unpairedLegs().isEmpty)
+
+        let stored = try #require(try entries(services).first)
+        #expect(stored.kind == .expense)
         #expect(try services.inbox.pending().count == 1)
     }
 

@@ -487,4 +487,21 @@ struct InboxServiceTests {
         try inbox.setAutoApply(true, for: "Shell Bellevue")
         #expect(inbox.autoApply(for: "Shell Bellevue"))
     }
+
+    @Test("The fallback category comes from the seeded group")
+    func fallbackUsesSeededGroup() throws {
+        let seededGroup = CategoryGroup(name: "Other", symbolName: "square.grid.2x2", colorHex: "#636366")
+        seededGroup.seedKey = "other"
+        let decoyGroup = CategoryGroup(name: "Transport", symbolName: "bus", colorHex: "#0A84FF")
+
+        let seeded = SpendingCategory(
+            name: "Uncategorised", symbolName: "questionmark.circle", colorHex: "#8E8E93")
+        seeded.group = seededGroup
+        let decoy = SpendingCategory(name: "Uncategorised", symbolName: "circle", colorHex: "#8E8E93")
+        decoy.group = decoyGroup
+
+        let chosen = InboxService.fallbackCategory(in: [decoy, seeded], for: .expense)
+
+        #expect(chosen?.id == seeded.id)
+    }
 }

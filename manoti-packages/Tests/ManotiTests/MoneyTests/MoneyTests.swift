@@ -119,9 +119,28 @@ struct CurrencyCatalogTests {
         #expect(!CurrencyCatalog.isKnown("XYZ"))
     }
 
-    @Test("The default currency is Kenyan shillings")
+    @Test("The base currency stays KES and the unsupported-device fallback is neutral")
     func defaultCurrency() {
         #expect(CurrencyCatalog.defaultCurrency.code == "KES")
         #expect(CurrencyCatalog.supported.contains(CurrencyCatalog.defaultCurrency))
+        #expect(CurrencyCatalog.neutralFallback.code == "USD")
+    }
+
+    @Test("A new install takes its currency from the device region")
+    func localeDefault() {
+        #expect(CurrencyCatalog.localeDefault(for: Locale(identifier: "en_US")).code == "USD")
+        #expect(CurrencyCatalog.localeDefault(for: Locale(identifier: "en_KE")).code == "KES")
+        #expect(CurrencyCatalog.localeDefault(for: Locale(identifier: "en_GB")).code == "GBP")
+    }
+
+    @Test("An unsupported region currency falls back instead of being invented")
+    func unsupportedLocaleCurrency() {
+        // Swedish krona is a real currency that Manoti does not support.
+        #expect(CurrencyCatalog.localeDefault(for: Locale(identifier: "en_SE")).code == "USD")
+    }
+
+    @Test("A region without a currency falls back")
+    func localeWithoutCurrency() {
+        #expect(CurrencyCatalog.localeDefault(for: Locale(identifier: "eo")).code == "USD")
     }
 }

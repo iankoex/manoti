@@ -12,8 +12,10 @@ import SettingsFeature
 import SwiftUI
 
 public struct InboxView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(InboxService.self) private var inboxService
     @Environment(PrivacyService.self) private var privacyService
+    @Environment(MessageAnalysisService.self) private var messageAnalysisService
 
     @State private var entries: [LedgerEntry] = []
     @State private var unparsed: [UnparsedMessage] = []
@@ -22,6 +24,8 @@ public struct InboxView: View {
     @State private var messageStatus: String?
     @State private var isConfirmingClear = false
     @State private var isConfirmingClearUnparsed = false
+    @State private var isShowingAnalysis = false
+    @State private var analysisAvailability: MessageAnalysisAvailability = .unknown
 
     public init() {}
 
@@ -57,6 +61,20 @@ public struct InboxView: View {
                                     Text("Could not read")
 
                                     Spacer()
+
+                                    if analysisAvailability != .unknown,
+                                        analysisAvailability != .deviceNotEligible
+                                    {
+                                        Button {
+                                            isShowingAnalysis = true
+                                        } label: {
+                                            Label("Analyze", systemImage: "sparkles")
+                                        }
+                                        .font(.caption.weight(.medium))
+                                        .textCase(nil)
+                                        .contentShape(.rect)
+                                        .padding(.vertical, 6)
+                                    }
 
                                     Button("Clear all", role: .destructive) {
                                         isConfirmingClearUnparsed = true
@@ -172,6 +190,9 @@ public struct InboxView: View {
                     }
                 }
             }
+            .sheet(isPresented: $isShowingAnalysis) {
+                MessageAnalysisView()
+            }
             .navigationTitle("Inbox")
             .toolbar {
                 SettingsToolbarItem()
@@ -189,6 +210,11 @@ public struct InboxView: View {
                 }
             }
             .onManotiDataChange { reload() }
+            .onChange(of: scenePhase) { _, newPhase in
+                if newPhase == .active {
+                    reload()
+                }
+            }
             .sheet(item: $selected) { entry in
                 InboxDetailView(entry: entry)
             }
@@ -210,6 +236,8 @@ public struct InboxView: View {
         entries = (try? inboxService.pending()) ?? []
         unparsed = (try? inboxService.unparsed()) ?? []
         autoIgnored = (try? inboxService.autoIgnored()) ?? []
+        analysisAvailability = messageAnalysisService.availability
+
         if selected?.isSoftDeleted == true {
             selected = nil
         }

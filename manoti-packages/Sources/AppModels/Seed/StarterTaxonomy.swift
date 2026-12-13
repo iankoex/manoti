@@ -57,7 +57,7 @@ nonisolated public enum StarterTaxonomy {
             symbolName: "bus",
             colorHex: "#0A84FF",
             categories: [
-                SeedCategory(name: "Bus/Matatu", symbolName: "bus", keywords: "matatu,bus,stage,fare"),
+                SeedCategory(name: "Public transport", symbolName: "bus", keywords: "matatu,bus,stage,fare"),
                 SeedCategory(name: "Taxi", symbolName: "car.side", keywords: "taxi,cab"),
                 SeedCategory(name: "Ride-hailing", symbolName: "car.fill", keywords: "uber,bolt,little,ride"),
                 SeedCategory(name: "Fuel", symbolName: "fuelpump", keywords: "shell,total,kobil,topline,petrol,diesel"),
@@ -103,7 +103,7 @@ nonisolated public enum StarterTaxonomy {
                 SeedCategory(name: "Internet", symbolName: "wifi", keywords: "internet,fibre,broadband"),
                 SeedCategory(
                     name: "Airtime & Data", symbolName: "antenna.radiowaves.left.and.right",
-                    keywords: "airtime,data,bundles,safaricom"),
+                    keywords: "airtime,data,bundles,top up"),
             ],
             seedKey: "utilities"
         ),
@@ -164,7 +164,9 @@ nonisolated public enum StarterTaxonomy {
             categories: [
                 SeedCategory(
                     name: "Bank fees", symbolName: "building.columns", keywords: "bank charge,ledger fee,excise"),
-                SeedCategory(name: "Mobile money fees", symbolName: "phone", keywords: "transaction cost,mpesa charge"),
+                SeedCategory(
+                    name: "Mobile money fees", symbolName: "phone",
+                    keywords: "transaction cost,fee,charge"),
                 SeedCategory(name: "Transfer fees", symbolName: "arrow.left.arrow.right", keywords: "transfer fee"),
             ],
             seedKey: "fees-charges"

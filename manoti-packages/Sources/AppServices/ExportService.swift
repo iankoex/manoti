@@ -68,6 +68,11 @@ public final class ExportService: Loggable {
 
             let summary = try merge(document, applySettings: mode == .merge)
             try inferKindsForLegacyCategories(document)
+            do {
+                _ = try CategoryService(context: context).repairDuplicateTaxonomy()
+            } catch {
+                log("Category repair after restore failed: \(error.localizedDescription)", level: .error)
+            }
             return summary
         } catch {
             context.rollback()
@@ -863,7 +868,13 @@ public final class ExportService: Loggable {
             if upsert(
                 backup.id,
                 in: &groups,
-                matching: { !backup.seedKey.isEmpty && $0.seedKey == backup.seedKey },
+                matching: {
+                    if !backup.seedKey.isEmpty && $0.seedKey == backup.seedKey {
+                        return true
+                    }
+
+                    return CategoryName.isSame($0.name, backup.name)
+                },
                 create: {
                     CategoryGroup(
                         name: backup.name,
@@ -887,6 +898,7 @@ public final class ExportService: Loggable {
                 matching: {
                     $0.name.caseInsensitiveCompare(backup.name) == .orderedSame
                         && $0.kind.rawValue == (backup.kindRaw ?? CategoryKind.expense.rawValue)
+                        && (backup.groupID == nil || $0.group?.id == backup.groupID)
                 },
                 create: {
                     SpendingCategory(
@@ -1876,7 +1888,9 @@ public final class ExportService: Loggable {
         group.colorHex = backup.colorHex
         group.sortIndex = backup.sortIndex
         group.isArchived = backup.isArchived
-        group.seedKey = backup.seedKey
+        if group.seedKey.isEmpty {
+            group.seedKey = backup.seedKey
+        }
     }
 
     private func apply(_ backup: BackupSpendingCategory, to category: SpendingCategory) {

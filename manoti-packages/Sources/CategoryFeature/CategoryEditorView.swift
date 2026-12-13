@@ -131,7 +131,7 @@ public struct CategoryEditorView: View {
                         .foregroundStyle(.red)
                 }
 
-                Text("A category name must be unique within its group.")
+                Text("A category name must be unique across all groups.")
 
                 if kindIsLocked, state.isNew {
                     Text("Type matches the entry you're filing.")

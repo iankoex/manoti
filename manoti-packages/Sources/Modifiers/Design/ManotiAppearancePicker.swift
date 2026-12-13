@@ -12,6 +12,9 @@ public struct ManotiAppearancePicker: View {
     @Binding private var symbolName: String
     @State private var isShowingSymbolPicker = false
     @State private var searchText = ""
+    /// The system colour picker needs a stable state to open with; a computed binding
+    /// recreated on every render made it start from its own default colour.
+    @State private var customColor: Color
 
     private let colours: [String]
     private let presetSymbols: [String]
@@ -25,13 +28,14 @@ public struct ManotiAppearancePicker: View {
     ) {
         _colorHex = colorHex
         _symbolName = symbolName
+        _customColor = State(initialValue: ManotiColor.forHex(colorHex.wrappedValue))
         self.colours = colours
         presetSymbols = Array(symbols.prefix(5))
         self.symbols = Array(Set(symbols + ManotiPalette.commonSymbols + [symbolName.wrappedValue])).sorted()
     }
 
     public var body: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 0) {
             colorChoices
             symbolChoice
         }
@@ -46,6 +50,7 @@ public struct ManotiAppearancePicker: View {
                 ForEach(colours, id: \.self) { hex in
                     Button {
                         colorHex = hex
+                        customColor = ManotiColor.forHex(hex)
                     } label: {
                         Circle()
                             .fill(ManotiColor.forHex(hex))
@@ -74,15 +79,36 @@ public struct ManotiAppearancePicker: View {
 
                 ColorPicker(
                     "Custom colour",
-                    selection: Binding(
-                        get: { ManotiColor.forHex(colorHex) },
-                        set: { colorHex = Self.hexString(from: $0) ?? colorHex }
-                    ),
+                    selection: $customColor,
                     supportsOpacity: false
                 )
                 .labelsHidden()
-                .frame(width: 30, height: 30)
+                .frame(width: 36, height: 36)
+                .contentShape(.rect)
+                .overlay {
+                    if isCustomColour {
+                        Circle()
+                            .strokeBorder(.primary.opacity(0.7), lineWidth: 2)
+                            .padding(-3)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if isCustomColour {
+                        Circle()
+                            .fill(ManotiColor.forHex(colorHex))
+                            .frame(width: 12, height: 12)
+                            .overlay(Circle().stroke(.background, lineWidth: 2))
+                            .allowsHitTesting(false)
+                    }
+                }
                 .accessibilityLabel("Choose a custom colour")
+                .onChange(of: customColor) { _, newValue in
+                    guard let hex = Self.hexString(from: newValue) else { return }
+                    if !sameColour(colorHex, hex) {
+                        colorHex = hex
+                    }
+                }
             }
         }
         .padding(.vertical, 4)
@@ -104,10 +130,6 @@ public struct ManotiAppearancePicker: View {
                         .foregroundStyle(.primary)
 
                     Spacer()
-
-                    Text(Self.displayName(for: symbolName))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
 
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
@@ -160,49 +182,50 @@ public struct ManotiAppearancePicker: View {
 
     private var symbolPicker: some View {
         NavigationStack {
-            ScrollView {
-                LazyVGrid(
-                    columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())],
-                    spacing: 8
-                ) {
-                    ForEach(filteredSymbols, id: \.self) { symbol in
-                        Button {
-                            symbolName = symbol
-                            isShowingSymbolPicker = false
-                            searchText = ""
-                        } label: {
-                            VStack(spacing: 8) {
+            VStack(spacing: 0) {
+                symbolSearchField
+
+                ScrollView {
+                    LazyVGrid(
+                        columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6),
+                        spacing: 8
+                    ) {
+                        ForEach(filteredSymbols, id: \.self) { symbol in
+                            Button {
+                                symbolName = symbol
+                                isShowingSymbolPicker = false
+                                searchText = ""
+                            } label: {
                                 Image(systemName: symbol)
-                                    .font(.title3)
-                                    .foregroundStyle(ManotiColor.forHex(colorHex))
-                                    .frame(height: 30)
-                                Text(Self.displayName(for: symbol))
-                                    .font(.caption2)
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.center)
-                            }
-                            .frame(maxWidth: .infinity, minHeight: 76)
-                            .padding(8)
-                            .background(
-                                symbolName == symbol ? ManotiColor.forHex(colorHex).opacity(0.12) : Color.clear,
-                                in: .rect(cornerRadius: 12)
-                            )
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 12)
-                                    .strokeBorder(
-                                        symbolName == symbol ? ManotiColor.forHex(colorHex).opacity(0.5) : Color.clear
+                                    .font(.system(size: 20, weight: .regular))
+                                    .foregroundStyle(
+                                        symbolName == symbol ? Color.white : ManotiColor.forHex(colorHex)
                                     )
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(
+                                        symbolName == symbol
+                                            ? ManotiColor.forHex(colorHex)
+                                            : ManotiColor.forHex(colorHex).opacity(0.10),
+                                        in: .rect(cornerRadius: 10)
+                                    )
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .strokeBorder(
+                                                symbolName == symbol
+                                                    ? ManotiColor.forHex(colorHex).opacity(0.6)
+                                                    : Color.clear,
+                                                lineWidth: 1.5
+                                            )
+                                    }
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(Self.displayName(for: symbol))
+                            .accessibilityAddTraits(symbolName == symbol ? .isSelected : [])
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Self.displayName(for: symbol))
-                        .accessibilityAddTraits(symbolName == symbol ? .isSelected : [])
                     }
+                    .padding()
                 }
-                .padding()
             }
-            .searchable(text: $searchText, prompt: "Search symbols")
             .navigationTitle("Choose a symbol")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -216,12 +239,43 @@ public struct ManotiAppearancePicker: View {
         .manotiSymbolPickerPresentation()
     }
 
+    private var symbolSearchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+
+            TextField("Search symbols", text: $searchText)
+                .textFieldStyle(.plain)
+                .autocorrectionDisabled()
+
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.quaternary, in: .rect(cornerRadius: 10))
+        .padding(.horizontal)
+        .padding(.top, 8)
+    }
+
     private var filteredSymbols: [String] {
         guard !searchText.isEmpty else { return symbols }
         return symbols.filter {
             $0.localizedCaseInsensitiveContains(searchText)
                 || Self.displayName(for: $0).localizedCaseInsensitiveContains(searchText)
         }
+    }
+
+    private var isCustomColour: Bool {
+        !colours.contains { sameColour(colorHex, $0) }
     }
 
     private func sameColour(_ lhs: String, _ rhs: String) -> Bool {

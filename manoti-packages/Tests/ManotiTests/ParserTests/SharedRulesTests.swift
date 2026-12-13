@@ -48,6 +48,10 @@ struct SharedRulesTests {
 
         let result = try SharedRulesService(context: context).install(data)
         #expect(result.ruleCount >= 1)
+
+        let names = try context.fetch(FetchDescriptor<ParseRule>()).map(\.name)
+        #expect(names.contains("Cash withdrawal"))
+        #expect(!names.contains("M-PESA cash withdrawal"))
     }
 
     @Test("The bundled rules install once, then stay put")

@@ -768,6 +768,36 @@ struct ExportServiceTests {
         #expect(try target.fetchCount(FetchDescriptor<SmartRule>()) == 8)
     }
 
+    @Test("Restoring a group without a seed key matches by name and keeps the local key")
+    func restoreEmptySeedKeyKeepsLocalKey() throws {
+        let source = try makeFreshContext()
+        let sourceGroup = CategoryGroup(name: "Trips", symbolName: "airplane", colorHex: "#FF9500")
+        source.insert(sourceGroup)
+        let sourceCategory = SpendingCategory(
+            name: "Flights",
+            symbolName: "airplane",
+            colorHex: "#FF9500"
+        )
+        sourceCategory.group = sourceGroup
+        source.insert(sourceCategory)
+        try source.save()
+
+        let data = try ExportService(context: source).backupData()
+
+        let target = try makeFreshContext()
+        let localGroup = CategoryGroup(name: "Trips", symbolName: "airplane", colorHex: "#FF9500")
+        localGroup.seedKey = "custom-trips"
+        target.insert(localGroup)
+        try target.save()
+
+        _ = try ExportService(context: target).restore(data: data)
+
+        let trips = try target.fetch(FetchDescriptor<CategoryGroup>()).filter { $0.name == "Trips" }
+        #expect(trips.count == 1)
+        #expect(trips.first?.seedKey == "custom-trips")
+        #expect(try target.fetch(FetchDescriptor<SpendingCategory>()).contains { $0.name == "Flights" })
+    }
+
     @Test("Archived and soft-deleted flags survive a restore")
     func flagsSurvive() throws {
         let fixture = try makeSource()
@@ -1047,5 +1077,28 @@ struct ExportServiceTests {
         #expect(summary.contains("entries"))
         #expect(summary.contains("accounts"))
         #expect(summary.contains("2026"))
+    }
+
+    @Test("A restore keeps same-name categories in their own groups")
+    func restoreKeepsSameNamePerGroup() throws {
+        let source = try makeFreshContext()
+        let sourceGroup = CategoryGroup(name: "Trips", symbolName: "airplane", colorHex: "#FF9500")
+        source.insert(sourceGroup)
+        let tripLunch = SpendingCategory(name: "Lunch", symbolName: "fork.knife", colorHex: "#FF9F0A")
+        tripLunch.group = sourceGroup
+        source.insert(tripLunch)
+        try source.save()
+
+        let data = try ExportService(context: source).backupData()
+
+        let target = try makeFreshContext()
+        try SeedService(context: target).seedIfNeeded()
+
+        _ = try ExportService(context: target).restore(data: data)
+
+        let lunches = try target.fetch(FetchDescriptor<SpendingCategory>())
+            .filter { CategoryName.isSame($0.name, "Lunch") }
+        #expect(lunches.count == 2)
+        #expect(Set(lunches.compactMap(\.group?.name)) == Set(["Food", "Trips"]))
     }
 }

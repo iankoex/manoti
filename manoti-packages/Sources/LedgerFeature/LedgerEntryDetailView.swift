@@ -5,6 +5,7 @@
 
 import AppModels
 import AppServices
+import LoansFeature
 import Modifiers
 import SwiftUI
 import TransfersFeature
@@ -54,6 +55,14 @@ public struct LedgerEntryDetailView: View {
                     Label(linkedExplanation, systemImage: "link")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+
+                    if let loan = entry.loan {
+                        NavigationLink {
+                            LoanDetailView(loan: loan)
+                        } label: {
+                            Label("View loan", systemImage: "arrow.up.right")
+                        }
+                    }
                 }
             }
         }

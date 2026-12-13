@@ -63,11 +63,62 @@ public final class Loan {
         CurrencyCatalog.currency(for: currencyCode)
     }
 
+    /// Posted principal entries for this loan, in chronological order.
+    ///
+    /// Same timestamp entries fall back to `createdAt` and then the id so the order is stable.
+    public var principalEntries: [LedgerEntry] {
+        let principalKind: LedgerEntryKind = direction == .lent ? .loanOut : .loanIn
+
+        return (entries ?? [])
+            .filter { $0.kind == principalKind && !$0.isSoftDeleted }
+            .sorted { lhs, rhs in
+                if lhs.occurredAt != rhs.occurredAt {
+                    return lhs.occurredAt < rhs.occurredAt
+                }
+
+                if lhs.createdAt != rhs.createdAt {
+                    return lhs.createdAt < rhs.createdAt
+                }
+
+                return lhs.id.uuidString < rhs.id.uuidString
+            }
+    }
+
+    /// The earliest posted principal entry, which carries the original "Loan" label.
+    public var firstPrincipalEntry: LedgerEntry? {
+        principalEntries.first
+    }
+
+    /// Money put into the loan, from its posted principal entries. Falls back to the stored
+    /// `principalMinor` for a loan made before entries were linked.
+    public var fundedMinor: Int64 {
+        LoanBalance.fundedMinor(for: self)
+    }
+
+    /// Money repaid so far, from its posted repayment entries.
+    public var repaidMinor: Int64 {
+        LoanBalance.repaidMinor(for: self)
+    }
+
     public var outstandingMinor: Int64 {
         LoanBalance.outstandingMinor(for: self)
     }
 
     public var outstanding: Money {
         Money(minorUnits: outstandingMinor, currency: currency)
+    }
+
+    /// Fees paid to move the loan's cash, from its posted entries. Fees are a cost of the
+    /// movement, so they never enter funded, repaid or outstanding.
+    public var feesMinor: Int64 {
+        (entries ?? [])
+            .filter { !$0.isSoftDeleted }
+            .reduce(into: Int64(0)) { total, entry in
+                total += entry.feeMinor
+            }
+    }
+
+    public var fees: Money {
+        Money(minorUnits: feesMinor, currency: currency)
     }
 }

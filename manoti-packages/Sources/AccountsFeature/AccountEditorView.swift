@@ -11,6 +11,7 @@ import SwiftUI
 struct AccountEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AccountService.self) private var accountService
+    @Environment(AppService.self) private var appService
 
     private let account: Account?
 
@@ -53,6 +54,14 @@ struct AccountEditorView: View {
             }
             .navigationTitle(account == nil ? "New account" : "Edit account")
             .navigationBarTitleDisplayModeInlineCompat()
+            .task {
+                // A new account starts in the currency the person is already reading amounts in.
+                guard account == nil else {
+                    return
+                }
+
+                currencyCode = appService.displayCurrency.code
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", action: dismiss.callAsFunction)

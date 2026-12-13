@@ -63,6 +63,12 @@ public final class SpendingCategory {
         kind == .income
     }
 
+    /// True when any ledger line points at this category. Soft-deleted entries still count:
+    /// their lines are history that deletion must not strip away.
+    public var hasLedgerLines: Bool {
+        !(transactionLines ?? []).isEmpty
+    }
+
     public var keywordList: [String] {
         keywords
             .split(separator: ",")

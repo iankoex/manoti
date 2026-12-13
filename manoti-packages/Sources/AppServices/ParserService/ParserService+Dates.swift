@@ -34,6 +34,12 @@ nonisolated enum DateExtractor {
     }
 
     private static let formats = [
+        "d/M/yy h:mm a",
+        "d/M/yyyy h:mm a",
+        "d/M/yy HH:mm",
+        "d/M/yyyy HH:mm",
+        "d/M/yy",
+        "d/M/yyyy",
         "dd/MM/yy h:mm a",
         "dd/MM/yyyy h:mm a",
         "dd/MM/yy HH:mm",

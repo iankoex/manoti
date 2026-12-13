@@ -5,7 +5,7 @@
 
 import Foundation
 
-nonisolated public enum LedgerEntryKind: String, CaseIterable, Codable, Sendable, Identifiable {
+nonisolated public enum LedgerEntryKind: String, CaseIterable, Codable, Equatable, Sendable, Identifiable {
     case expense
     case income
     case openingBalance

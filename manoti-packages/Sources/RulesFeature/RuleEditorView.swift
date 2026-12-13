@@ -8,6 +8,7 @@ import AppPackageExtensions
 import AppServices
 import Modifiers
 import SwiftData
+import _SwiftData_SwiftUI
 import SwiftUI
 
 struct RuleEditorView: View {

@@ -17,6 +17,7 @@ public struct LedgerEntryEditorView: View {
     @Environment(TagService.self) private var tagService
     @Environment(LedgerService.self) private var ledgerService
     @Environment(TransferService.self) private var transferService
+    @Environment(LoanService.self) private var loanService
 
     @State private var state: EntryFormState
     @State private var isConfirmingConversion = false
@@ -87,7 +88,7 @@ public struct LedgerEntryEditorView: View {
                 return
             }
 
-            try state.save(ledger: ledgerService)
+            try state.save(ledger: ledgerService, loan: loanService)
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

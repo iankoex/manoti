@@ -110,7 +110,7 @@ public final class CategoryEditorState {
             return "Give the category a name."
         }
 
-        guard !isDuplicateName(trimmed) else {
+        if !isNameUnchanged, conflictingCategory(trimmed) != nil {
             return "A category with that name already exists in this group."
         }
 
@@ -179,18 +179,24 @@ public final class CategoryEditorState {
         return created
     }
 
-    private func isDuplicateName(_ trimmedName: String) -> Bool {
-        guard let groupID else {
+    /// The name only skips the duplicate check when the scope it belongs to is unchanged too.
+    /// Moving an unchanged name into another group must still be checked.
+    private var isNameUnchanged: Bool {
+        guard let category else {
             return false
         }
 
-        return categories.contains { candidate in
-            guard candidate.id != category?.id, candidate.group?.id == groupID else {
-                return false
-            }
+        return CategoryName.isSame(category.name, name)
+            && kind == category.kind
+            && category.group?.id == groupID
+    }
 
-            let candidateName = candidate.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            return candidateName.caseInsensitiveCompare(trimmedName) == .orderedSame
+    private func conflictingCategory(_ trimmedName: String) -> SpendingCategory? {
+        categories.first { candidate in
+            candidate.id != category?.id
+                && candidate.kind == kind
+                && candidate.group?.id == groupID
+                && CategoryName.isSame(candidate.name, trimmedName)
         }
     }
 

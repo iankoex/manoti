@@ -119,6 +119,11 @@ nonisolated public final class IngestService: Loggable {
 
         let effectiveSender = message.sender.isEmpty ? (sender ?? "") : message.sender
 
+        // Routing still uses the parsed kind: a transfer-out's `account` capture is the
+        // destination, and must never choose the account the money left. Only the stored kind
+        // changes.
+        let kind = TransferOwnership(accountService: accountService).resolvedKind(for: message)
+
         // The reference identifies the movement. Match before creating anything so a
         // receipt waiting for its payment is upgraded instead of duplicated.
         let match = try MovementCorrelator(context: context).match(for: message)
@@ -192,7 +197,7 @@ nonisolated public final class IngestService: Loggable {
                 amountMinor: message.amountMinor + message.feeMinor,
                 date: message.occurredAt,
                 account: account,
-                kind: message.messageType.categoryKind
+                kind: kind.categoryKind
             )) ?? []
             : []
 
@@ -207,7 +212,7 @@ nonisolated public final class IngestService: Loggable {
                 : .confirmed)
 
         let entry = LedgerEntry(
-            kind: message.messageType,
+            kind: kind,
             amountMinor: message.amountMinor,
             feeMinor: message.feeMinor,
             currencyCode: message.currencyCode,
@@ -228,7 +233,7 @@ nonisolated public final class IngestService: Loggable {
         entry.dedupeHash = hash
         entry.status = status
 
-        if suppression == nil, message.messageType == .transferOut {
+        if suppression == nil, kind == .transferOut {
             entry.status = .needsReview
             status = .needsReview
         }
@@ -240,7 +245,7 @@ nonisolated public final class IngestService: Loggable {
 
         context.insert(entry)
 
-        if message.messageType == .expense || message.messageType == .income {
+        if kind == .expense || kind == .income {
             let line = LedgerEntryLine(
                 amountMinor: message.amountMinor,
                 category: suppression == nil ? autoCategory : nil
@@ -270,7 +275,7 @@ nonisolated public final class IngestService: Loggable {
             )
         }
 
-        if message.messageType.isTransferLeg {
+        if kind.isTransferLeg {
             _ = try reconcileTransfer(
                 entry: entry,
                 message: message,
@@ -662,7 +667,7 @@ nonisolated public final class IngestService: Loggable {
         }
 
         let to: Account?
-        if message.ruleName == "M-PESA cash withdrawal" {
+        if TransferOwnership.isCashWithdrawal(message.ruleName) {
             // A withdrawal's till number identifies the agent, not the destination. Route
             // cash only when there is exactly one active cash account in this currency.
             let cashAccounts = try accountService.fetchAccounts().filter {

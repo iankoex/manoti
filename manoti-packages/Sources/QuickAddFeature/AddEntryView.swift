@@ -43,6 +43,7 @@ public struct AddEntryView: View {
     @Environment(TagService.self) private var tagService
     @Environment(LedgerService.self) private var ledgerService
     @Environment(TransferService.self) private var transferService
+    @Environment(LoanService.self) private var loanService
     @AppStorage("manoti.lastAccountID") private var lastAccountID = ""
 
     @State private var mode: AddEntryMode = .expense
@@ -50,14 +51,20 @@ public struct AddEntryView: View {
     @State private var transferState = TransferFormState()
     @State private var errorMessage: String?
 
-    public init(startingMode: AddEntryMode = .expense) {
+    private let startingLink: TransactionLink
+
+    public init(
+        startingMode: AddEntryMode = .expense,
+        startingLink: TransactionLink = .none
+    ) {
         _mode = State(initialValue: startingMode)
+        self.startingLink = startingLink
     }
 
     public var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("Type", selection: $mode) {
+                Picker("Type", selection: modeBinding) {
                     ForEach(AddEntryMode.allCases) { mode in
                         Text(mode.title).tag(mode)
                     }
@@ -94,17 +101,30 @@ public struct AddEntryView: View {
             .task {
                 reload()
             }
-            .onChange(of: mode) { oldMode, newMode in
-                entryState.setKind(newMode.ledgerKind)
+        }
+    }
 
-                if newMode == .transfer, oldMode != .transfer {
+    /// Carries the typed figures before the destination form is built, so its keypad can
+    /// start with the right text in the same frame.
+    private var modeBinding: Binding<AddEntryMode> {
+        Binding(
+            get: { mode },
+            set: { newMode in
+                guard newMode != mode else {
+                    return
+                }
+
+                if newMode == .transfer {
                     AddEntryFigureBridge.carry(from: entryState, to: transferState)
                     transferState.selectDefaults()
-                } else if oldMode == .transfer, newMode != .transfer {
+                } else if mode == .transfer {
                     AddEntryFigureBridge.carry(from: transferState, to: entryState)
                 }
+
+                mode = newMode
+                entryState.setKind(newMode.ledgerKind)
             }
-        }
+        )
     }
 
     @ViewBuilder
@@ -125,6 +145,7 @@ public struct AddEntryView: View {
         entryState.reload(accountService: accountService, categoryService: categoryService, tagService: tagService)
         entryState.selectDefaultAccount(lastAccountID: lastAccountID)
         entryState.setKind(mode.ledgerKind)
+        entryState.setLink(startingLink)
         transferState.reload(accountService: accountService)
         transferState.selectDefaults()
     }
@@ -133,7 +154,7 @@ public struct AddEntryView: View {
         do {
             switch mode {
                 case .expense, .income:
-                    try entryState.save(ledger: ledgerService)
+                    try entryState.save(ledger: ledgerService, loan: loanService)
 
                     if let accountID = entryState.selectedAccount?.id {
                         lastAccountID = accountID.uuidString
@@ -154,6 +175,24 @@ public struct AddEntryView: View {
                 "Add an account before recording this."
             case EntryFormError.invalidAmount:
                 "Enter an amount greater than zero."
+            case LoanError.invalidAmount:
+                "Enter an amount greater than zero."
+            case LoanError.invalidCounterparty:
+                "Enter who the loan is with."
+            case LoanError.archivedAccount:
+                "That account is archived."
+            case LoanError.currencyMismatch:
+                "Choose a loan in the account's currency."
+            case LoanError.overpayment:
+                "The repayment is more than the outstanding balance."
+            case LoanError.deletedLoan:
+                "That loan was deleted. Choose another."
+            case LoanError.alreadyLinked:
+                "That entry already belongs to a loan."
+            case LoanError.unsupportedEntry:
+                "This entry can't be turned into a loan."
+            case LoanError.missingLoan:
+                "Choose a loan."
             case TransferError.sameAccount:
                 "Choose two different accounts."
             case TransferError.invalidAmount:

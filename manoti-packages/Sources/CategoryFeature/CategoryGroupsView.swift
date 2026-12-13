@@ -13,6 +13,8 @@ public struct CategoryGroupsView: View {
     @Environment(CategoryService.self) private var categoryService
     @State private var groups: [CategoryGroup] = []
     @State private var target: GroupEditorTarget?
+    @State private var pendingDeletion: CategoryGroup?
+    @State private var errorMessage: String?
 
     public init() {}
 
@@ -39,6 +41,20 @@ public struct CategoryGroupsView: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    if group.seedKey.isEmpty {
+                        Button("Delete", systemImage: "trash", role: .destructive) {
+                            pendingDeletion = group
+                        }
+                    }
+                }
+                .contextMenu {
+                    if group.seedKey.isEmpty {
+                        Button("Delete", systemImage: "trash", role: .destructive) {
+                            pendingDeletion = group
+                        }
+                    }
+                }
             }
         }
         .navigationTitle("Category groups")
@@ -54,11 +70,87 @@ public struct CategoryGroupsView: View {
         .sheet(item: $target) { value in
             CategoryGroupEditorView(group: value.group, groups: groups)
         }
+        .confirmationDialog(
+            "Delete group?",
+            isPresented: Binding(
+                get: { pendingDeletion != nil },
+                set: { if !$0 { pendingDeletion = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingDeletion
+        ) { group in
+            Button("Delete", role: .destructive) {
+                delete(group)
+            }
+            .disabled(!categoryService.deletionPreview(for: group).canDelete)
+
+            Button("Cancel", role: .cancel) {}
+        } message: { group in
+            Text("Delete \(group.name)? \(deletionMessage(for: group))")
+        }
+        .alert(
+            "Could not delete group",
+            isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(errorMessage ?? "")
+        }
         .onManotiDataChange { reload() }
         .task { reload() }
     }
 
+    private func delete(_ group: CategoryGroup) {
+        do {
+            try categoryService.deleteGroup(group)
+            reload()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func deletionMessage(for group: CategoryGroup) -> String {
+        let preview = categoryService.deletionPreview(for: group)
+
+        if !preview.blockingCategoryNames.isEmpty {
+            return "Move or keep these categories before deleting the group: \(preview.blockingCategoryNames.joined(separator: ", "))."
+        }
+
+        var parts: [String] = []
+        if preview.categoryCount == 0 {
+            parts.append("This group has no categories.")
+        } else if preview.categoryCount == 1 {
+            parts.append("Its 1 category has no transactions and will be deleted too.")
+        } else {
+            parts.append("Its \(preview.categoryCount) categories have no transactions and will be deleted too.")
+        }
+
+        var detached: [String] = []
+        if preview.detachedEnvelopeCount > 0 {
+            detached.append("\(preview.detachedEnvelopeCount) budget envelope(s)")
+        }
+        if preview.detachedFundCount > 0 {
+            detached.append("\(preview.detachedFundCount) sinking fund(s)")
+        }
+        if preview.detachedRuleCount > 0 {
+            detached.append("\(preview.detachedRuleCount) rule(s)")
+        }
+        if preview.detachedMemoryCount > 0 {
+            detached.append("\(preview.detachedMemoryCount) merchant memory record(s)")
+        }
+
+        if !detached.isEmpty {
+            parts.append("\(detached.joined(separator: ", ")) will no longer have a category.")
+        }
+
+        return parts.joined(separator: " ")
+    }
+
     private func reload() {
+        _ = try? categoryService.repairDuplicateTaxonomy()
         groups = (try? categoryService.fetchAllGroups()) ?? []
     }
 }

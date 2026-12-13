@@ -36,6 +36,8 @@ final class AppRoot {
         let budgetService: BudgetService
         let exchangeRateService: ExchangeRateService
         let inboxService: InboxService
+        let messageAnalysisService: MessageAnalysisService
+        let messageAnalysisRuleService: MessageAnalysisRuleService
         let parserService: ParserService
         let ingestService: IngestService
         let ruleService: RuleService
@@ -66,7 +68,10 @@ final class AppRoot {
         let appService = AppService(context: context)
 
         do {
-            try SeedService(context: context).seedIfNeeded()
+            // A new install starts in the device's own currency; a stored choice is kept.
+            try SeedService(context: context).seedIfNeeded(
+                displayCurrencyCode: CurrencyCatalog.localeDefault().code
+            )
         } catch {
             Self.logger.error("Seeding failed: \(error.localizedDescription, privacy: .public)")
         }
@@ -104,6 +109,18 @@ final class AppRoot {
         } catch {
             Self.logger.error("Investment settlement failed: \(error.localizedDescription, privacy: .public)")
         }
+
+        let inboxService = InboxService(context: context)
+        let ruleService = RuleService(context: context)
+        let messageAnalysisService = MessageAnalysisService(
+            inboxService: inboxService,
+            analyser: FoundationModelMessageAnalyser()
+        )
+        let messageAnalysisRuleService = MessageAnalysisRuleService(
+            context: context,
+            ruleService: ruleService,
+            inboxService: inboxService
+        )
 
         // Set before the scene becomes active so foreground alerts are not dropped.
         UNUserNotificationCenter.current().delegate = ManotiNotificationDelegate.shared
@@ -143,10 +160,12 @@ final class AppRoot {
             insightsService: InsightsService(context: context),
             budgetService: BudgetService(context: context),
             exchangeRateService: ExchangeRateService(context: context),
-            inboxService: InboxService(context: context),
+            inboxService: inboxService,
+            messageAnalysisService: messageAnalysisService,
+            messageAnalysisRuleService: messageAnalysisRuleService,
             parserService: ParserService(context: context),
             ingestService: IngestService(context: context),
-            ruleService: RuleService(context: context),
+            ruleService: ruleService,
             exportService: ExportService(context: context),
             widgetSnapshotService: WidgetSnapshotService(context: context),
             savingsService: SavingsService(context: context),

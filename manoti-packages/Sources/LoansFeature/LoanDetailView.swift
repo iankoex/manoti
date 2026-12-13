@@ -17,12 +17,19 @@ public struct LoanDetailView: View {
     private let loan: Loan
 
     @State private var entries: [LedgerEntry] = []
-    @State private var isAddingRepayment = false
+    @State private var activeSheet: LoanDetailSheet?
     @State private var isConfirmingDelete = false
     @State private var errorMessage: String?
 
     public init(loan: Loan) {
         self.loan = loan
+    }
+
+    private enum LoanDetailSheet: String, Identifiable {
+        case repayment
+        case increase
+
+        var id: String { rawValue }
     }
 
     public var body: some View {
@@ -46,6 +53,13 @@ public struct LoanDetailView: View {
                         Text(loan.note)
                     }
                 }
+
+                if loan.feesMinor > 0 {
+                    LabeledContent(
+                        "Fees",
+                        value: AmountMask.money(loan.fees, hidden: amountsHidden)
+                    )
+                }
             }
 
             Section("Timeline") {
@@ -54,19 +68,28 @@ public struct LoanDetailView: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(entries) { entry in
-                        TimelineRow(entry: entry, counterparty: loan.counterparty)
+                        TimelineRow(
+                            entry: entry,
+                            counterparty: loan.counterparty,
+                            isFirstPrincipal: entry.id == loan.firstPrincipalEntry?.id
+                        )
                     }
                 }
             }
 
             Section {
-                Button("Add repayment", systemImage: "arrow.down.left.circle") {
-                    isAddingRepayment = true
+                Button("Increase loan", systemImage: "arrow.up.right.circle") {
+                    activeSheet = .increase
                 }
-                .disabled(loan.status == .settled || loan.outstandingMinor <= 0)
+
+                if canAddRepayment {
+                    Button("Add repayment", systemImage: "arrow.down.left.circle") {
+                        activeSheet = .repayment
+                    }
+                }
             } footer: {
                 if loan.status == .settled {
-                    Text("This loan is fully repaid.")
+                    Text("This loan is fully repaid. Increasing it reopens the loan.")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -81,8 +104,13 @@ public struct LoanDetailView: View {
         }
         .contentMargins(.bottom, 88, for: .scrollContent)
         .navigationTitle(loan.counterparty)
-        .sheet(isPresented: $isAddingRepayment) {
-            RepaymentFormView(loan: loan)
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+                case .repayment:
+                    RepaymentFormView(loan: loan)
+                case .increase:
+                    IncreaseLoanFormView(loan: loan)
+            }
         }
         .alert("Delete this loan?", isPresented: $isConfirmingDelete) {
             Button("Delete loan", role: .destructive, action: deleteLoan)
@@ -132,16 +160,52 @@ public struct LoanDetailView: View {
 
             AmountText(loan.outstanding, style: .system(size: 36, weight: .semibold, design: .rounded))
 
-            Text("Original \(AmountMask.money(principal, hidden: amountsHidden))")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            VStack(spacing: 4) {
+                balanceRow("Original", originalMoney)
+                balanceRow("Added", addedMoney)
+                balanceRow("Repaid", repaidMoney)
+                balanceRow("Outstanding", outstandingMoney)
+            }
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
     }
 
-    private var principal: Money {
+    private func balanceRow(_ title: String, _ money: Money) -> some View {
+        HStack {
+            Text(title)
+                .foregroundStyle(.secondary)
+
+            Spacer(minLength: ManotiSpacing.small)
+
+            Text(AmountMask.money(money, hidden: amountsHidden))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        }
+        .font(.subheadline)
+    }
+
+    private var originalMoney: Money {
         Money(minorUnits: loan.principalMinor, currency: loan.currency)
+    }
+
+    private var addedMoney: Money {
+        Money(
+            minorUnits: max(0, loan.fundedMinor - loan.principalMinor),
+            currency: loan.currency
+        )
+    }
+
+    private var repaidMoney: Money {
+        Money(minorUnits: loan.repaidMinor, currency: loan.currency)
+    }
+
+    private var outstandingMoney: Money {
+        Money(minorUnits: loan.outstandingMinor, currency: loan.currency)
+    }
+
+    private var canAddRepayment: Bool {
+        loan.status == .open && loan.outstandingMinor > 0
     }
 
     private var directionTitle: String {
@@ -170,7 +234,17 @@ public struct LoanDetailView: View {
     private func reload() {
         entries = (loan.entries ?? [])
             .filter { !$0.isSoftDeleted }
-            .sorted { $0.occurredAt < $1.occurredAt }
+            .sorted { lhs, rhs in
+                if lhs.occurredAt != rhs.occurredAt {
+                    return lhs.occurredAt < rhs.occurredAt
+                }
+
+                if lhs.createdAt != rhs.createdAt {
+                    return lhs.createdAt < rhs.createdAt
+                }
+
+                return lhs.id.uuidString < rhs.id.uuidString
+            }
     }
 
     private func deleteLoan() {
@@ -184,8 +258,11 @@ public struct LoanDetailView: View {
 }
 
 private struct TimelineRow: View {
+    @Environment(\.manotiAmountsHidden) private var amountsHidden
+
     let entry: LedgerEntry
     let counterparty: String
+    let isFirstPrincipal: Bool
 
     var body: some View {
         HStack(spacing: ManotiSpacing.medium) {
@@ -210,12 +287,18 @@ private struct TimelineRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
+
+                if entry.feeMinor > 0 {
+                    Text("Fee \(AmountMask.money(entry.fee, hidden: amountsHidden))")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Spacer(minLength: ManotiSpacing.small)
 
             AmountText(
-                Money(minorUnits: entry.signedAmountMinor, currency: entry.currency),
+                Money(minorUnits: signedLoanAmountMinor, currency: entry.currency),
                 showsSign: true,
                 style: .subheadline.weight(.medium)
             )
@@ -224,10 +307,19 @@ private struct TimelineRow: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// The loan's own amount with its cash direction, excluding any fee.
+    private var signedLoanAmountMinor: Int64 {
+        switch entry.kind {
+            case .loanOut, .loanRepaymentOut: -entry.amountMinor
+            case .loanIn, .loanRepaymentIn: entry.amountMinor
+            default: entry.signedAmountMinor
+        }
+    }
+
     private var title: String {
         switch entry.kind {
-            case .loanOut: "Loan to \(counterparty)"
-            case .loanIn: "Loan from \(counterparty)"
+            case .loanOut: isFirstPrincipal ? "Loan to \(counterparty)" : "Loan increase to \(counterparty)"
+            case .loanIn: isFirstPrincipal ? "Loan from \(counterparty)" : "Loan increase from \(counterparty)"
             case .loanRepaymentIn: "Repayment from \(counterparty)"
             case .loanRepaymentOut: "Repayment to \(counterparty)"
             default: entry.kind.displayName

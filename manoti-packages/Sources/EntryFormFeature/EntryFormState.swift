@@ -47,6 +47,18 @@ public final class EntryFormState {
     /// Expense, Income or Transfer in Review and Edit. Kept in step with `kind`.
     public var type: EntryFormType = .expense
 
+    /// How the entry attaches to another feature. Only `.loan` changes the save path here;
+    /// `.none` records an ordinary expense or income.
+    public var link: TransactionLink = .none
+    /// Lend or borrow against a loan, or repay one. The direction comes from `kind`.
+    public var loanAction: LoanLinkAction = .lendOrBorrow
+    /// The loan an increase or repayment applies to. Nil creates a new loan.
+    public var selectedLoanID: UUID?
+    /// Loans offered by the picker, loaded by `reloadLoans(loanService:)`.
+    public var loans: [Loan] = []
+    /// Optional due date used when the form creates a new loan.
+    public var loanDueAt: Date?
+
     public var accounts: [Account] = []
     /// Every active account, including other currencies, for a transfer's counterpart.
     public var allAccounts: [Account] = []
@@ -281,7 +293,7 @@ public final class EntryFormState {
     /// Category has no effect on a transfer leg, loan, investment, adjustment or opening
     /// balance: only expenses and incomes carry lines.
     public var showsCategory: Bool {
-        guard !isLinkedEntry else {
+        guard !isLinkedEntry, link != .loan else {
             return false
         }
 
@@ -307,6 +319,220 @@ public final class EntryFormState {
 
     public var supportsSignToggle: Bool {
         kind == .adjustment || kind == .openingBalance
+    }
+
+    // MARK: - Loan draft
+
+    /// The loan direction the current kind and action imply. Nil outside expense and income,
+    /// where a loan link has no meaning.
+    public var loanDirection: LoanDirection? {
+        switch (loanAction, kind) {
+            case (.lendOrBorrow, .expense):
+                return .lent
+            case (.lendOrBorrow, .income):
+                return .borrowed
+            case (.repayment, .expense):
+                return .borrowed
+            case (.repayment, .income):
+                return .lent
+            default:
+                return nil
+        }
+    }
+
+    /// Loans the picker may offer for the account's currency and the current action.
+    ///
+    /// An increase can reopen a settled loan, so both statuses are listed; a repayment needs
+    /// an outstanding balance. Newest first, matching `LoanService.fetchLoans`.
+    public var selectableLoans: [Loan] {
+        guard let direction = loanDirection, let currencyCode = selectedAccount?.currencyCode else {
+            return []
+        }
+
+        return
+            loans
+            .filter { loan in
+                guard !loan.isSoftDeleted,
+                    loan.direction == direction,
+                    loan.currencyCode == currencyCode
+                else {
+                    return false
+                }
+
+                return loanAction == .lendOrBorrow || loan.outstandingMinor > 0
+            }
+            .sorted { lhs, rhs in
+                if lhs.startedAt != rhs.startedAt {
+                    return lhs.startedAt > rhs.startedAt
+                }
+
+                return lhs.createdAt > rhs.createdAt
+            }
+    }
+
+    /// The chosen loan, even when it no longer matches the action. Validation reports the
+    /// mismatch instead of quietly treating it as a new loan.
+    public var selectedLoan: Loan? {
+        guard let selectedLoanID else {
+            return nil
+        }
+
+        return loans.first { $0.id == selectedLoanID }
+    }
+
+    /// One rule evaluation behind both the form's message and the error `save` throws.
+    private enum LoanFormIssue: Equatable {
+        case missingAccount
+        case invalidAmount
+        case invalidFee
+        case missingCounterparty
+        case missingLoan
+        case mismatchedLoan
+        case currencyMismatch
+        case overpayment
+        case feeExceedsAmount
+    }
+
+    /// True when the movement brings money in, so its fee is paid out of what is received.
+    ///
+    /// A lend or borrow uses the chosen loan's direction, or the form's own for a new loan.
+    /// Receiving a repayment on a lent loan is also incoming.
+    private var loanFormIsIncoming: Bool {
+        switch loanAction {
+            case .lendOrBorrow:
+                return (selectedLoan?.direction ?? loanDirection) == .borrowed
+            case .repayment:
+                return selectedLoan?.direction == .lent
+        }
+    }
+
+    private var loanFormIssue: LoanFormIssue? {
+        guard let account = selectedAccount else {
+            return .missingAccount
+        }
+
+        guard let amount = parsedAmount, amount.minorUnits > 0 else {
+            return .invalidAmount
+        }
+
+        guard let fee = feeMinor, fee >= 0 else {
+            return .invalidFee
+        }
+
+        switch loanAction {
+            case .lendOrBorrow:
+                if let selectedLoanID {
+                    if let issue = loanSelectionIssue(for: selectedLoanID, account: account) {
+                        return issue
+                    }
+                } else if payee.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return .missingCounterparty
+                }
+
+            case .repayment:
+                guard let selectedLoanID else {
+                    return .missingLoan
+                }
+
+                if let issue = loanSelectionIssue(for: selectedLoanID, account: account) {
+                    return issue
+                }
+
+                guard let loan = selectableLoans.first(where: { $0.id == selectedLoanID }),
+                    amount.minorUnits <= loan.outstandingMinor
+                else {
+                    return .overpayment
+                }
+        }
+
+        if loanFormIsIncoming, fee > amount.minorUnits {
+            return .feeExceedsAmount
+        }
+
+        return nil
+    }
+
+    /// Why a chosen loan is not one the picker would offer. Currency is kept separate so save
+    /// can throw the specific `LoanError`; the user sees the same matching-loan message.
+    private func loanSelectionIssue(for loanID: UUID, account: Account) -> LoanFormIssue? {
+        if selectableLoans.contains(where: { $0.id == loanID }) {
+            return nil
+        }
+
+        if let loan = selectedLoan, loan.currencyCode != account.currencyCode {
+            return .currencyMismatch
+        }
+
+        return .mismatchedLoan
+    }
+
+    private var loanValidationMessage: String? {
+        guard let issue = loanFormIssue else {
+            return nil
+        }
+
+        switch issue {
+            case .missingAccount:
+                return accounts.isEmpty ? "No active accounts available." : "Choose an account."
+            case .invalidAmount:
+                return "Enter an amount greater than zero."
+            case .invalidFee:
+                return "Enter a fee of zero or more."
+            case .missingCounterparty:
+                return "Enter who the loan is with."
+            case .missingLoan:
+                return "Choose a loan to repay."
+            case .mismatchedLoan, .currencyMismatch:
+                return "Choose a matching loan."
+            case .overpayment:
+                return "The repayment is more than the outstanding balance."
+            case .feeExceedsAmount:
+                return "The fee can't be more than the amount."
+        }
+    }
+
+    private static func error(for issue: LoanFormIssue) -> Error {
+        switch issue {
+            case .missingAccount:
+                return EntryFormError.missingAccount
+            case .invalidAmount:
+                return EntryFormError.invalidAmount
+            case .invalidFee:
+                return LoanError.invalidFee
+            case .missingCounterparty:
+                return LoanError.invalidCounterparty
+            case .missingLoan, .mismatchedLoan:
+                return LoanError.missingLoan
+            case .currencyMismatch:
+                return LoanError.currencyMismatch
+            case .overpayment:
+                return LoanError.overpayment
+            case .feeExceedsAmount:
+                return LoanError.feeExceedsAmount
+        }
+    }
+
+    public func reloadLoans(loanService: LoanService) {
+        loans = (try? loanService.fetchLoans(includeSettled: true)) ?? []
+
+        if let selectedLoanID, !loans.contains(where: { $0.id == selectedLoanID }) {
+            self.selectedLoanID = nil
+        }
+    }
+
+    /// Switches the form between an ordinary entry and a loan link.
+    ///
+    /// A fee carries over in both directions: a loan may charge one, and so may an ordinary
+    /// expense or income. Leaving the link drops the loan-only choices so a later return
+    /// starts fresh.
+    public func setLink(_ newLink: TransactionLink) {
+        link = newLink
+
+        if newLink != .loan {
+            selectedLoanID = nil
+            loanDueAt = nil
+            loanAction = .lendOrBorrow
+        }
     }
 
     // MARK: - Transfer draft
@@ -701,6 +927,10 @@ public final class EntryFormState {
             return transferValidationMessage
         }
 
+        if link == .loan, kind == .expense || kind == .income {
+            return loanValidationMessage
+        }
+
         guard selectedAccount != nil else {
             return accounts.isEmpty ? "No active accounts available." : "Choose an account."
         }
@@ -772,6 +1002,18 @@ public final class EntryFormState {
         validationMessage == nil
     }
 
+    /// Answers whether switching this form to Loan would discard what it already holds.
+    /// A new entry has nothing to lose. The check is hypothetical: it ignores the current
+    /// `link`, so the view can ask before applying the switch.
+    public var linkConversionWouldDiscardContent: Bool {
+        guard purpose != .create, let entry else {
+            return false
+        }
+
+        // A category or tag always lives on a line, so any line is content that would go.
+        return !entry.orderedLines.isEmpty || !selectedTagIDs.isEmpty
+    }
+
     /// The conversion removes split lines and tags. The host asks before discarding them.
     public var conversionDropsSplitOrTags: Bool {
         guard convertsToTransfer else {
@@ -792,6 +1034,7 @@ public final class EntryFormState {
 
         if kind != .expense, kind != .income {
             lineDrafts = nil
+            setLink(.none)
         }
 
         if kind != .transferOut, kind != .transferIn {
@@ -820,6 +1063,7 @@ public final class EntryFormState {
                 // split UI is hidden while the type is Transfer; conversion discards the
                 // lines only after the warning.
                 counterpartAmountText = ""
+                setLink(.none)
             case .expense:
                 setKind(.expense)
             case .income:
@@ -882,6 +1126,117 @@ public final class EntryFormState {
         }
 
         return try save(ledger: ledger)
+    }
+
+    /// Saves the form with a loan link. Without a loan link this is exactly `save(ledger:)`.
+    ///
+    /// A new expense or income becomes loan principal or a repayment. Editing or reviewing an
+    /// ordinary entry converts it in place through `LoanService.convert`, so it keeps its id,
+    /// source and raw message.
+    @discardableResult
+    public func save(ledger: LedgerService, loan loanService: LoanService) throws -> LedgerEntry {
+        guard !isLinkedEntry else {
+            throw EntryFormError.linkedEntry
+        }
+
+        guard link == .loan else {
+            return try save(ledger: ledger)
+        }
+
+        guard kind == .expense || kind == .income else {
+            throw EntryFormError.unsupportedKind
+        }
+
+        if let issue = loanFormIssue {
+            throw Self.error(for: issue)
+        }
+
+        guard let account = selectedAccount else {
+            throw EntryFormError.missingAccount
+        }
+
+        guard let amount = parsedAmount, amount.minorUnits > 0 else {
+            throw EntryFormError.invalidAmount
+        }
+
+        // The issue check above guarantees a usable selection when one is required.
+        let loan = selectedLoan
+        let fee = feeMinor ?? 0
+
+        switch purpose {
+            case .create:
+                if let loan {
+                    switch loanAction {
+                        case .repayment:
+                            return try loanService.addRepayment(
+                                to: loan,
+                                amountMinor: amount.minorUnits,
+                                account: account,
+                                occurredAt: occurredAt,
+                                note: note,
+                                feeMinor: fee
+                            )
+                        case .lendOrBorrow:
+                            return try loanService.addPrincipal(
+                                to: loan,
+                                amountMinor: amount.minorUnits,
+                                account: account,
+                                occurredAt: occurredAt,
+                                note: note,
+                                feeMinor: fee
+                            )
+                    }
+                }
+
+                guard let direction = loanDirection else {
+                    throw EntryFormError.unsupportedKind
+                }
+
+                let created = try loanService.create(
+                    direction: direction,
+                    counterparty: payee,
+                    principalMinor: amount.minorUnits,
+                    account: account,
+                    startedAt: occurredAt,
+                    dueAt: loanDueAt,
+                    note: note,
+                    feeMinor: fee
+                )
+
+                guard let principal = created.entries?.first else {
+                    throw EntryFormError.missingEntry
+                }
+
+                return principal
+
+            case .edit, .review:
+                guard let entry else {
+                    throw EntryFormError.missingEntry
+                }
+
+                // An existing loan brings its own direction; a new one takes the form's.
+                guard let direction = loan?.direction ?? loanDirection else {
+                    throw EntryFormError.unsupportedKind
+                }
+
+                try loanService.convert(
+                    entry: entry,
+                    action: loanAction,
+                    loan: loan,
+                    direction: direction,
+                    counterparty: payee,
+                    amountMinor: amount.minorUnits,
+                    account: account,
+                    occurredAt: occurredAt,
+                    note: note,
+                    dueAt: loanDueAt,
+                    feeMinor: fee
+                )
+
+                kind = entry.kind
+                type = Self.formType(for: entry.kind)
+                return entry
+        }
     }
 
     @discardableResult
@@ -1011,7 +1366,7 @@ public final class EntryFormState {
     }
 
     private func lineInputs(for amountMinor: Int64, category: SpendingCategory?) -> [LedgerLineInput] {
-        guard kind == .expense || kind == .income else {
+        guard link != .loan, kind == .expense || kind == .income else {
             return []
         }
 

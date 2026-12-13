@@ -52,8 +52,8 @@ private struct ManotiEntry: TimelineEntry {
         date: .now,
         snapshot: WidgetSnapshot(
             updatedAt: .now,
-            monthSpendText: "KES 2,130.00",
-            safeToSpendText: "KES 1,305.55",
+            monthSpendText: "USD 2,130.00",
+            safeToSpendText: "USD 1,305.55",
             isPrivacyModeEnabled: false
         )
     )

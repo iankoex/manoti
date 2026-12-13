@@ -195,7 +195,8 @@ public struct CategoryPickerSheet: View {
                 CategoryEditorView(
                     category: target.category,
                     groups: groups.filter { !$0.isArchived || $0.id == target.category?.group?.id },
-                    categories: groups.flatMap(\.sortedCategories),
+                    categories: (try? categoryService.fetchAllGroups())?.flatMap(\.sortedCategories)
+                        ?? groups.flatMap(\.sortedCategories),
                     displayCurrency: appService.displayCurrency,
                     lockedKind: target.category == nil ? categoryKind : nil
                 ) { category in
@@ -209,6 +210,7 @@ public struct CategoryPickerSheet: View {
     }
 
     private func reloadGroups() {
+        _ = try? categoryService.repairDuplicateTaxonomy()
         groups = (try? categoryService.fetchGroups()) ?? groups
     }
 

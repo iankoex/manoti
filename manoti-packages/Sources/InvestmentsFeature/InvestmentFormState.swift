@@ -207,7 +207,8 @@ public final class InvestmentFormState {
         var messages = nonNegativeRateMessages
 
         if let account = selectedAccount, account.currencyCode != CurrencyCatalog.defaultCurrency.code {
-            messages.append("Investments are recorded in KES. Choose a KES account.")
+            let code = CurrencyCatalog.defaultCurrency.code
+            messages.append("Investments are recorded in \(code). Choose a \(code) account.")
         }
 
         switch mode {

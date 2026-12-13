@@ -54,6 +54,15 @@ public struct SettingsView: View {
                 privacySection
                 dataSection
                 iCloudSection
+                #if DEBUG
+                Section("Developer") {
+                    NavigationLink {
+                        MessageAnalysisLabView()
+                    } label: {
+                        Label("Message analysis lab", systemImage: "testtube.2")
+                    }
+                }
+                #endif
                 aboutSection
             }
             .navigationTitle("Settings")

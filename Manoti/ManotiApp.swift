@@ -35,6 +35,8 @@ struct ManotiApp: App {
                     .environment(dependencies.budgetService)
                     .environment(dependencies.exchangeRateService)
                     .environment(dependencies.inboxService)
+                    .environment(dependencies.messageAnalysisService)
+                    .environment(dependencies.messageAnalysisRuleService)
                     .environment(dependencies.parserService)
                     .environment(dependencies.ingestService)
                     .environment(dependencies.ruleService)

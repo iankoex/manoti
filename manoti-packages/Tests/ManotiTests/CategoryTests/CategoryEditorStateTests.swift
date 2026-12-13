@@ -131,7 +131,7 @@ struct CategoryEditorStateTests {
         #expect(try services.categories.fetchAllGroups().flatMap(\.sortedCategories).count == before + 1)
     }
 
-    @Test("A duplicate name is blocked within a group but allowed in another group")
+    @Test("A duplicate name is blocked only inside its group and kind")
     func duplicateNameScope() throws {
         let services = try makeServices()
         let food = try group(named: "Food", in: services)
@@ -145,6 +145,45 @@ struct CategoryEditorStateTests {
         #expect(state.validationMessage == "A category with that name already exists in this group.")
 
         state.groupID = transport.id
+        #expect(state.canSave)
+
+        state.groupID = food.id
+        state.kind = .income
+        #expect(state.canSave)
+    }
+
+    @Test("Moving to a group that already has the name is blocked")
+    func moveIntoConflictingGroupBlocked() throws {
+        let services = try makeServices()
+        let transport = try group(named: "Transport", in: services)
+        let lunch = try #require(try services.categories.fetchCategories().first { $0.name == "Lunch" })
+
+        let existing = SpendingCategory(name: "Lunch", symbolName: "circle", colorHex: "#8E8E93")
+        existing.group = transport
+        services.context.insert(existing)
+        try services.context.save()
+
+        let state = try makeState(category: lunch, services: services)
+        state.groupID = transport.id
+
+        #expect(state.canSave == false)
+        #expect(state.validationMessage == "A category with that name already exists in this group.")
+    }
+
+    @Test("An existing category can keep its name while a legacy duplicate exists")
+    func unchangedNameAllowed() throws {
+        let services = try makeServices()
+        let transport = try group(named: "Transport", in: services)
+        let lunch = try #require(try services.categories.fetchCategories().first { $0.name == "Lunch" })
+
+        let legacy = SpendingCategory(name: "Lunch", symbolName: "circle", colorHex: "#8E8E93")
+        legacy.group = transport
+        services.context.insert(legacy)
+        try services.context.save()
+
+        let state = try makeState(category: lunch, services: services)
+        state.colorHex = "#123456"
+
         #expect(state.canSave)
         #expect(state.validationMessage == nil)
     }

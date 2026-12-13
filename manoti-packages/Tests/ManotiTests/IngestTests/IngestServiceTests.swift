@@ -19,6 +19,8 @@ struct IngestServiceTests {
         "UKJME2X5ZR Confirmed.You have received Ksh100.00 from BRENDAH  MBINYA 0746***702 on 19/11/26 at 3:07 PM  New M-PESA balance is Ksh1,744.98."
     private let bankOut =
         "Bank to M-PESA transfer of KES 600.00 to 254700000000 - IAN KIPRONO successfully processed. Transaction Ref ID: 5951WTXH3777. M-PESA Ref ID: UKK6H292PF."
+    private let bankReceipt =
+        "UKL6H2A7R0 Confirmed. You have received Ksh2,000.00 from IM BANK LIMITED- APP on 21/11/26 at 11:36 AM. New M-PESA balance is Ksh2,457.98. Buy goods with M-PESA."
     private let pesalink =
         "Dear Customer,You have received KES 5000 via PesaLink into Acc 01234567890123 Tran Ref 000300572026112108351801173354. For enquiry,call 020 3221000. IM Bank."
     private let card =
@@ -305,6 +307,62 @@ struct IngestServiceTests {
 
         #expect(stored.externalRef == "5951WTXH3777")
         #expect(stored.counterpartRef == "UKK6H292PF")
+    }
+
+    @Test("A bank transfer to someone else's number is spending")
+    func bankTransferToThirdPartyIsExpense() throws {
+        let (accounts, ingest, context) = try makeServices()
+        let bank = try accounts.create(name: "IM Bank", kind: .bank)
+        try accounts.addIdentifier(value: "IM BANK", type: .sender, to: bank)
+
+        let outcome = try ingest.ingest(text: bankOut, sender: "IM BANK")
+        let stored = try #require(try entry(for: outcome, in: context))
+
+        #expect(stored.kind == .expense)
+        #expect(stored.status == .needsReview)
+        #expect(stored.account?.id == bank.id)
+        #expect(stored.payee == "254700000000 - IAN KIPRONO")
+        #expect((stored.lines ?? []).count == 1)
+        #expect(stored.transfer == nil)
+    }
+
+    @Test("A bank transfer to the user's own wallet is a transfer")
+    func bankTransferToOwnWalletIsTransfer() throws {
+        let (accounts, ingest, context) = try makeServices()
+        let bank = try accounts.create(name: "IM Bank", kind: .bank)
+        try accounts.addIdentifier(value: "IM BANK", type: .sender, to: bank)
+        let wallet = try accounts.create(name: "M-Pesa", kind: .mobileMoney)
+        try accounts.addIdentifier(value: "254700000000", type: .phone, to: wallet)
+
+        let outcome = try ingest.ingest(text: bankOut, sender: "IM BANK")
+        let stored = try #require(try entry(for: outcome, in: context))
+
+        #expect(stored.kind == .transferOut)
+        #expect(stored.status == .confirmed)
+    }
+
+    @Test("A receipt from a bank the user does not hold is income")
+    func receiptFromForeignBankIsIncome() throws {
+        let (accounts, ingest, context) = try makeServices()
+        try accounts.create(name: "M-Pesa", kind: .mobileMoney)
+
+        let outcome = try ingest.ingest(text: bankReceipt, sender: "M-PESA")
+        let stored = try #require(try entry(for: outcome, in: context))
+
+        #expect(stored.kind == .income)
+    }
+
+    @Test("A receipt from the user's own bank stays a transfer in")
+    func receiptFromOwnBankIsTransfer() throws {
+        let (accounts, ingest, context) = try makeServices()
+        try accounts.create(name: "M-Pesa", kind: .mobileMoney)
+        let bank = try accounts.create(name: "IM Bank", kind: .bank)
+        try accounts.addIdentifier(value: "IM BANK", type: .sender, to: bank)
+
+        let outcome = try ingest.ingest(text: bankReceipt, sender: "M-PESA")
+        let stored = try #require(try entry(for: outcome, in: context))
+
+        #expect(stored.kind == .transferIn)
     }
 
     @Test("Turning off raw retention keeps parsing but drops the message text")

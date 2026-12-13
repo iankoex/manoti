@@ -65,6 +65,30 @@ nonisolated extension AccountService {
         return matches.count == 1 ? matches[0] : nil
     }
 
+    /// Finds the one account whose sender identifier appears inside free text such as a bank name.
+    ///
+    /// A message says "IM BANK LIMITED- APP" while the identifier is "IM BANK"; exact equality
+    /// cannot match that. An empty identifier never matches, and two accounts claiming the same
+    /// name stay ambiguous.
+    public func account(matchingText value: String) -> Account? {
+        let text = normalisedSender(value)
+        guard !text.isEmpty else {
+            return nil
+        }
+
+        let accounts = (try? fetchAccounts(includeArchived: false)) ?? []
+        let matches = accounts.filter { account in
+            (account.identifiers ?? []).contains { identifier in
+                let candidate = normalisedSender(identifier.value)
+                return identifier.type == .sender
+                    && !candidate.isEmpty
+                    && text.contains(candidate)
+            }
+        }
+
+        return matches.count == 1 ? matches[0] : nil
+    }
+
     private func routingSpecificity(of type: AccountIdentifierType) -> Int {
         switch type {
             case .cardLast4: 0

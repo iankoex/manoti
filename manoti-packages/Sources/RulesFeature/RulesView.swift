@@ -40,6 +40,16 @@ public struct RulesView: View {
                 }
             }
 
+            Section {
+                NavigationLink {
+                    LearningSuggestionsView()
+                } label: {
+                    Label("Learning suggestions", systemImage: "sparkles")
+                }
+            } footer: {
+                Text("Suggest categories from choices you made explicitly.")
+            }
+
             if !checks.isEmpty {
                 Section("Checks") {
                     ForEach(checks, id: \.self) { warning in

@@ -17,6 +17,7 @@ import Observation
 public final class RepaymentFormState {
     public let loan: Loan
     public var amountText = ""
+    public var feeText = ""
     public var selectedAccountID: UUID?
     public var occurredAt = Date.now
     public var note = ""
@@ -66,6 +67,16 @@ public final class RepaymentFormState {
         )
     }
 
+    /// The fee in the loan's currency. Empty text is no fee; unparseable or negative text
+    /// stays visible so validation can block saving.
+    public var feeMinor: Int64? {
+        guard !feeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return 0
+        }
+
+        return MoneyParser.parse(feeText, defaultCurrency: loan.currency)?.money.minorUnits
+    }
+
     public var canSave: Bool {
         guard loan.outstandingMinor > 0, loan.status == .open else {
             return false
@@ -79,7 +90,16 @@ public final class RepaymentFormState {
             return false
         }
 
-        return parsed.money.minorUnits > 0 && parsed.money.minorUnits <= loan.outstandingMinor
+        guard parsed.money.minorUnits > 0, parsed.money.minorUnits <= loan.outstandingMinor else {
+            return false
+        }
+
+        guard let fee = feeMinor, fee >= 0 else {
+            return false
+        }
+
+        // Money received can't have a fee larger than the repayment itself.
+        return loan.direction == .borrowed || fee <= parsed.money.minorUnits
     }
 
     /// The first blocking problem, phrased for an inline red footer.
@@ -98,6 +118,10 @@ public final class RepaymentFormState {
             return "Use a \(loan.currency.code) account for this loan."
         }
 
+        guard let fee = feeMinor, fee >= 0 else {
+            return LoanFormError.invalidFee.localizedDescription
+        }
+
         guard let parsed = MoneyParser.parse(amountText, defaultCurrency: account.currency) else {
             return nil
         }
@@ -108,6 +132,10 @@ public final class RepaymentFormState {
 
         guard parsed.money.minorUnits <= loan.outstandingMinor else {
             return "Repayment cannot exceed the outstanding amount."
+        }
+
+        if loan.direction == .lent, fee > parsed.money.minorUnits {
+            return LoanFormError.feeExceedsAmount.localizedDescription
         }
 
         return nil
@@ -138,12 +166,21 @@ public final class RepaymentFormState {
             throw LoanFormError.invalidAmount
         }
 
+        guard let fee = feeMinor, fee >= 0 else {
+            throw LoanFormError.invalidFee
+        }
+
+        if loan.direction == .lent, fee > parsed.money.minorUnits {
+            throw LoanFormError.feeExceedsAmount
+        }
+
         return try loanService.addRepayment(
             to: loan,
             amountMinor: parsed.money.minorUnits,
             account: account,
             occurredAt: occurredAt,
-            note: note
+            note: note,
+            feeMinor: fee
         )
     }
 }

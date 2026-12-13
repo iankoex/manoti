@@ -15,7 +15,7 @@ struct RulePlaygroundView: View {
     @Environment(IngestService.self) private var ingestService
     @Environment(\.manotiAmountsHidden) private var amountsHidden
 
-    @State private var sender = "M-PESA"
+    @State private var sender = ""
     @State private var message = ""
     @State private var parsed: ParsedMessage?
     @State private var status: String?

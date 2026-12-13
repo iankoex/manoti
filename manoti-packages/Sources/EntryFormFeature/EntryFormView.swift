@@ -4,6 +4,7 @@
 //
 
 import AppModels
+import AppServices
 import Modifiers
 import SwiftUI
 
@@ -14,22 +15,6 @@ import SwiftUI
 private enum TextFieldTarget: Hashable {
     case payee
     case note
-}
-
-private enum AmountTarget: Hashable, Identifiable {
-    case amount
-    case fee
-    case counterpart
-    case line(UUID)
-
-    var id: String {
-        switch self {
-            case .amount: "amount"
-            case .fee: "fee"
-            case .counterpart: "counterpart"
-            case .line(let id): id.uuidString
-        }
-    }
 }
 
 private enum TagPickerTarget: Identifiable {
@@ -63,16 +48,35 @@ public struct EntryFormView: View {
     private let footer: AnyView
     private let splitTemplate: SplitTemplate?
 
+    @Environment(LoanService.self) private var loanService
+
     @FocusState private var focusedText: TextFieldTarget?
     @State private var tagPickerTarget: TagPickerTarget?
     @State private var categoryPickerTarget: CategoryPickerTarget?
-    @State private var activeAmount: AmountTarget?
-    @State private var calculator = AmountCalculator(
-        text: "",
-        currency: CurrencyCatalog.defaultCurrency
-    )
-    @State private var calculatorInitialText = ""
+    @State private var amountEntry: AmountEntryController
     @State private var isConfirmingOneLine = false
+    @State private var isConfirmingLoanLink = false
+
+    /// Starts the amount keypad in the same frame the form appears.
+    ///
+    /// The form is swapped when Add switches between payment and transfer. Opening the
+    /// keypad from `.task` left it missing for the first frames of the new form, which read
+    /// as the keyboard flashing as the two forms cross over.
+    private static func initialAmountEntry(for state: EntryFormState) -> AmountEntryController {
+        let controller = AmountEntryController()
+
+        guard !state.isLinkedEntry else {
+            return controller
+        }
+
+        controller.begin(
+            .amount,
+            text: state.amountText,
+            currency: state.currency,
+            allowsNegative: state.supportsSignToggle
+        )
+        return controller
+    }
 
     public init(
         state: EntryFormState,
@@ -84,6 +88,7 @@ public struct EntryFormView: View {
         self.splitTemplate = splitTemplate
         self.reviewOptions = AnyView(EmptyView())
         self.footer = AnyView(EmptyView())
+        _amountEntry = State(initialValue: Self.initialAmountEntry(for: state))
     }
 
     public init<Footer: View>(
@@ -97,6 +102,7 @@ public struct EntryFormView: View {
         self.splitTemplate = splitTemplate
         self.reviewOptions = AnyView(EmptyView())
         self.footer = AnyView(footer())
+        _amountEntry = State(initialValue: Self.initialAmountEntry(for: state))
     }
 
     public init<ReviewOptions: View, Footer: View>(
@@ -111,6 +117,7 @@ public struct EntryFormView: View {
         self.splitTemplate = splitTemplate
         self.reviewOptions = AnyView(reviewOptions())
         self.footer = AnyView(footer())
+        _amountEntry = State(initialValue: Self.initialAmountEntry(for: state))
     }
 
     public var body: some View {
@@ -134,6 +141,14 @@ public struct EntryFormView: View {
                             transferAccountsSection
                         } else {
                             accountPicker
+
+                            if showsLinkSection {
+                                linkSection
+
+                                if state.link == .loan {
+                                    loanSection
+                                }
+                            }
                         }
 
                         if state.showsCategory, !state.isSplit,
@@ -170,38 +185,35 @@ public struct EntryFormView: View {
                 .padding(.bottom, 24)
             }
             .scrollDismissesKeyboard(.interactively)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let target = activeAmount {
-                    CalculatorKeypad(
-                        title: amountTitle(for: target),
-                        calculator: $calculator,
-                        onCancel: cancelAmountEntry,
-                        onConfirm: commitAmountEntry
-                    )
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
+            .amountKeypad(
+                controller: amountEntry,
+                title: amountTitle(for:),
+                onApply: { target, text in setAmountText(text, for: target) }
+            )
             .task {
-                // The amount keypad is the first thing the form opens with.
                 guard !state.isLinkedEntry else {
                     return
                 }
 
-                beginAmountEntry(.amount)
+                state.reloadLoans(loanService: loanService)
             }
-            .onChange(of: focusedText) { _, target in
-                if target != nil {
-                    activeAmount = nil
+            .onChange(of: state.selectedAccountID) { _, _ in
+                state.reloadLoans(loanService: loanService)
+
+                if amountEntry.active == .amount,
+                    amountEntry.calculator.currency != state.currency
+                {
+                    amountEntry.refreshCurrency(state.currency)
                 }
             }
-            .onChange(of: calculator) { _, value in
-                guard let target = activeAmount, value.errorMessage == nil else {
+            .onChange(of: focusedText) { _, target in
+                guard target != nil else {
                     return
                 }
 
-                setAmountText(value.formText, for: target)
+                amountEntry.dismiss()
             }
-            .onChange(of: activeAmount) { _, target in
+            .onChange(of: amountEntry.active) { _, target in
                 guard let target else {
                     return
                 }
@@ -210,7 +222,6 @@ public struct EntryFormView: View {
                     proxy.scrollTo(amountAnchor(for: target), anchor: .top)
                 }
             }
-            .animation(.snappy(duration: 0.25), value: activeAmount)
             .sheet(item: $tagPickerTarget) { target in
                 switch target {
                     case .single:
@@ -269,6 +280,16 @@ public struct EntryFormView: View {
                 Text(
                     "The split will be discarded. The entry total stays, and only the first line's category and tags will remain. This can't be undone."
                 )
+            }
+            .confirmationDialog(
+                "Turn this entry into a loan?",
+                isPresented: $isConfirmingLoanLink,
+                titleVisibility: .visible
+            ) {
+                Button("Convert to loan", role: .destructive) { state.setLink(.loan) }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("The category, split lines and tags on this entry will be removed. A loan has no categories.")
             }
         }
     }
@@ -331,71 +352,23 @@ public struct EntryFormView: View {
     }
 
     private var amountDisplay: some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(
-                    state.isTransferForm
-                        ? "\(state.transferAmountLabel) · \(state.currency.code)"
-                        : state.currency.code
-                )
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-                Button {
-                    beginAmountEntry(.amount)
-                } label: {
-                    Text(state.amountText.isEmpty ? "0" : AmountEntry.groupedText(state.amountText))
-                        .font(.system(size: 52, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .minimumScaleFactor(0.5)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
-                        .overlay(alignment: .bottom) {
-                            if activeAmount == .amount {
-                                Rectangle()
-                                    .frame(height: 2)
-                                    .foregroundStyle(.tint)
-                            }
-                        }
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Amount")
-                .accessibilityValue(
-                    state.amountText.isEmpty ? "0" : AmountEntry.groupedText(state.amountText)
-                )
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            VStack(alignment: .trailing, spacing: 8) {
-                feeField
-
-                if state.supportsSignToggle {
-                    Button {
-                        if activeAmount == .amount {
-                            calculator.press(.sign)
-                        } else {
-                            state.toggleAmountSign()
-                        }
-                    } label: {
-                        Image(systemName: "plus.forwardslash.minus")
-                            .font(.caption.weight(.semibold))
-                            .frame(width: 44, height: 44)
-                            .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Change amount sign")
-                }
-            }
-        }
+        AmountEntryField(
+            controller: amountEntry,
+            amountText: $state.amountText,
+            feeText: $state.feeText,
+            currency: state.currency,
+            amountLabel: state.isTransferForm ? state.transferAmountLabel : nil,
+            allowsNegative: state.supportsSignToggle,
+            onActivate: beginAmountEntry
+        )
         .id("amount-anchor")
     }
 
     // MARK: - Amount keypad
 
-    private func amountAnchor(for target: AmountTarget) -> String {
+    private func amountAnchor(for target: AmountEntryController.Target) -> String {
         switch target {
-            case .amount, .fee:
+            case .amount, .fee, .received:
                 return "amount-anchor"
             case .counterpart:
                 return "counterpart-anchor"
@@ -404,7 +377,7 @@ public struct EntryFormView: View {
         }
     }
 
-    private func amountTitle(for target: AmountTarget) -> String {
+    private func amountTitle(for target: AmountEntryController.Target) -> String {
         switch target {
             case .amount:
                 return state.isTransferForm ? state.transferAmountLabel : "Amount"
@@ -412,15 +385,17 @@ public struct EntryFormView: View {
                 return "Fee"
             case .counterpart:
                 return state.transferCounterpartAmountLabel
+            case .received:
+                return "Received"
             case .line(let id):
                 let index = state.lineDrafts?.firstIndex(where: { $0.id == id }) ?? 0
                 return "Line \(index + 1) amount"
         }
     }
 
-    private func amountCurrency(for target: AmountTarget) -> Currency {
+    private func amountCurrency(for target: AmountEntryController.Target) -> Currency {
         switch target {
-            case .amount:
+            case .amount, .received:
                 return state.currency
             case .fee:
                 return state.isTransferForm ? state.transferFeeCurrency : state.currency
@@ -431,7 +406,7 @@ public struct EntryFormView: View {
         }
     }
 
-    private func amountText(for target: AmountTarget) -> String {
+    private func amountText(for target: AmountEntryController.Target) -> String {
         switch target {
             case .amount:
                 return state.amountText
@@ -439,16 +414,18 @@ public struct EntryFormView: View {
                 return state.feeText
             case .counterpart:
                 return state.counterpartAmountText
+            case .received:
+                return ""
             case .line(let id):
                 return state.lineDrafts?.first { $0.id == id }?.amountText ?? ""
         }
     }
 
-    private func allowsNegativeAmount(for target: AmountTarget) -> Bool {
+    private func allowsNegativeAmount(for target: AmountEntryController.Target) -> Bool {
         target == .amount && state.supportsSignToggle
     }
 
-    private func setAmountText(_ text: String, for target: AmountTarget) {
+    private func setAmountText(_ text: String, for target: AmountEntryController.Target) {
         let sanitised = EntryFormState.sanitisedAmountText(
             text,
             exponent: amountCurrency(for: target).exponent,
@@ -462,6 +439,8 @@ public struct EntryFormView: View {
                 state.feeText = sanitised
             case .counterpart:
                 state.counterpartAmountText = sanitised
+            case .received:
+                return
             case .line(let id):
                 guard let index = state.lineDrafts?.firstIndex(where: { $0.id == id }) else {
                     return
@@ -471,151 +450,286 @@ public struct EntryFormView: View {
         }
     }
 
-    private func beginAmountEntry(_ target: AmountTarget) {
-        guard !state.isLinkedEntry, activeAmount != target else {
+    private func beginAmountEntry(_ target: AmountEntryController.Target) {
+        guard !state.isLinkedEntry, amountEntry.active != target else {
             return
         }
 
-        finishActiveAmount(commit: true)
+        if let previous = amountEntry.finish(commit: true) {
+            setAmountText(previous.1, for: previous.0)
+        }
         focusedText = nil
-
-        let text = amountText(for: target)
-        calculatorInitialText = text
-        calculator = AmountCalculator(
-            text: text,
+        amountEntry.begin(
+            target,
+            text: amountText(for: target),
             currency: amountCurrency(for: target),
             allowsNegative: allowsNegativeAmount(for: target)
         )
-        activeAmount = target
-    }
-
-    private func finishActiveAmount(commit: Bool) {
-        guard let target = activeAmount else {
-            return
-        }
-
-        if commit {
-            if let text = calculator.finish() {
-                setAmountText(text, for: target)
-            }
-        } else {
-            setAmountText(calculatorInitialText, for: target)
-        }
-
-        activeAmount = nil
-    }
-
-    private func commitAmountEntry() {
-        finishActiveAmount(commit: true)
-    }
-
-    private func cancelAmountEntry() {
-        finishActiveAmount(commit: false)
     }
 
     private func dismissAmountEntryForSheet() {
-        finishActiveAmount(commit: true)
-    }
-
-    private var feeField: some View {
-        let isActive = activeAmount == .fee
-        let value = state.feeText.isEmpty ? "0" : AmountEntry.groupedText(state.feeText)
-
-        return Button {
-            beginAmountEntry(.fee)
-        } label: {
-            HStack(spacing: 5) {
-                Text("Fee")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-
-                Text(value)
-                    .font(.caption.weight(.semibold))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .foregroundStyle(isActive ? .primary : .secondary)
-                    .frame(minWidth: 34, alignment: .trailing)
-            }
-            .padding(.horizontal, 9)
-            .frame(minHeight: 36)
-            .background(
-                isActive ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.10),
-                in: .capsule
-            )
-            .overlay {
-                Capsule()
-                    .strokeBorder(isActive ? Color.accentColor : .clear, lineWidth: 1.5)
-            }
-            .contentShape(.rect)
+        guard let finished = amountEntry.finish(commit: true) else {
+            // An invalid expression would leave the keypad up over the sheet.
+            amountEntry.dismiss()
+            return
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Fee, \(value)")
+
+        setAmountText(finished.1, for: finished.0)
     }
 
     private var accountPicker: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Account")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            if state.accounts.isEmpty {
-                Text("Add an account first.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(state.accounts) { account in
-                            AccountChip(
-                                account: account,
-                                isSelected: state.selectedAccountID == account.id
-                            )
-                            .onTapGesture { state.selectedAccountID = account.id }
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-            }
-        }
+        AccountChipPicker(
+            title: "Account",
+            accounts: state.accounts,
+            selection: $state.selectedAccountID,
+            emptyMessage: "Add an account first."
+        )
     }
 
-    private var transferCounterpartAmountField: some View {
-        let isActive = activeAmount == .counterpart
-        let value = state.counterpartAmountText.isEmpty ? "0" : AmountEntry.groupedText(state.counterpartAmountText)
+    /// Link controls are offered only where a link can still be chosen: an ordinary
+    /// expense or income, outside a transfer and outside an entry another feature owns.
+    private var showsLinkSection: Bool {
+        !state.isLinkedEntry
+            && !state.isTransferForm
+            && (state.kind == .expense || state.kind == .income)
+    }
 
-        return Button {
-            beginAmountEntry(.counterpart)
+    private var linkSection: some View {
+        Menu {
+            Button("None") { linkSelection.wrappedValue = .none }
+            Button("Loan") { linkSelection.wrappedValue = .loan }
         } label: {
-            HStack(spacing: 10) {
-                Text(state.transferCounterpartAmountLabel)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+            LabeledContent {
+                HStack(spacing: 6) {
+                    Text(linkDisplayName)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
 
-                Spacer(minLength: 8)
-
-                Text(value)
-                    .font(.headline)
-                    .monospacedDigit()
-                    .lineLimit(1)
-
-                Text(state.transferCounterpartCurrency.code)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            } label: {
+                Label("Link", systemImage: "link")
             }
+            .font(.subheadline)
             .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-            .background(
-                isActive ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.08),
-                in: .rect(cornerRadius: 14)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 14)
-                    .strokeBorder(isActive ? Color.accentColor : .clear, lineWidth: 1.5)
-            }
+            .frame(minHeight: 48)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(state.transferCounterpartAmountLabel), \(value)")
+        .background(.quaternary.opacity(0.25), in: .rect(cornerRadius: 14))
+        .accessibilityLabel("Link, \(linkDisplayName)")
+    }
+
+    private var linkDisplayName: String {
+        state.link == .loan ? "Loan" : "None"
+    }
+
+    /// Asks before a Loan link throws away an existing entry's lines or tags. A new entry
+    /// has nothing to lose, so it switches straight away.
+    private var linkSelection: Binding<TransactionLink> {
+        Binding(
+            get: { state.link },
+            set: { newValue in
+                if newValue == .loan, state.linkConversionWouldDiscardContent {
+                    isConfirmingLoanLink = true
+                } else {
+                    state.setLink(newValue)
+                }
+            }
+        )
+    }
+
+    private var loanSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Loan")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Action")
+                        .font(.subheadline)
+
+                    Spacer(minLength: 12)
+
+                    Picker(
+                        "Action",
+                        selection: $state.loanAction
+                    ) {
+                        Text(lendActionLabel).tag(LoanLinkAction.lendOrBorrow)
+                        Text(repaymentActionLabel).tag(LoanLinkAction.repayment)
+                    }
+                    .labelsHidden()
+                }
+                .formRow()
+
+                Divider()
+                    .padding(.leading, 14)
+
+                if let directionCaption {
+                    HStack {
+                        Text(directionCaption)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        Spacer(minLength: 0)
+                    }
+                    .formRow()
+
+                    Divider()
+                        .padding(.leading, 14)
+                }
+
+                HStack {
+                    Text("Loan")
+                        .font(.subheadline)
+
+                    Spacer(minLength: 12)
+
+                    loanPicker
+                }
+                .formRow()
+
+                if isCreatingNewLoan {
+                    Divider()
+                        .padding(.leading, 14)
+
+                    Toggle(isOn: dueDateEnabled) {
+                        Text("Due date")
+                            .font(.subheadline)
+                    }
+                    .formRow()
+
+                    if state.loanDueAt != nil {
+                        Divider()
+                            .padding(.leading, 14)
+
+                        HStack {
+                            Text("Due")
+                                .font(.subheadline)
+
+                            Spacer(minLength: 12)
+
+                            DatePicker(
+                                "",
+                                selection: dueDateValue,
+                                displayedComponents: .date
+                            )
+                            .labelsHidden()
+                        }
+                        .formRow()
+                    }
+                }
+            }
+            .background(.quaternary.opacity(0.25), in: .rect(cornerRadius: 14))
+
+            Text("A loan is not spending and is not counted in budgets.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var loanPicker: some View {
+        if state.loanAction == .repayment {
+            if state.selectableLoans.isEmpty {
+                Text("No matching loans")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                Picker("Loan", selection: $state.selectedLoanID) {
+                    if state.selectedLoanID == nil {
+                        Text("Choose a loan").tag(Optional<UUID>.none)
+                    }
+
+                    ForEach(state.selectableLoans) { loan in
+                        loanOption(loan)
+                    }
+                }
+                .labelsHidden()
+            }
+        } else {
+            Picker("Loan", selection: $state.selectedLoanID) {
+                Text("New loan").tag(Optional<UUID>.none)
+
+                ForEach(state.selectableLoans) { loan in
+                    loanOption(loan)
+                }
+            }
+            .labelsHidden()
+        }
+    }
+
+    private func loanOption(_ loan: Loan) -> some View {
+        Text("\(loan.counterparty) · \(loan.outstanding.formatted())")
+            .tag(Optional(loan.id))
+    }
+
+    /// True while the form records new principal or a new loan, and so may take a due date.
+    private var isCreatingNewLoan: Bool {
+        state.loanAction == .lendOrBorrow && state.selectedLoanID == nil
+    }
+
+    private var defaultLoanDueDate: Date {
+        Calendar.current.date(byAdding: .month, value: 1, to: state.occurredAt) ?? state.occurredAt
+    }
+
+    private var dueDateEnabled: Binding<Bool> {
+        Binding(
+            get: { state.loanDueAt != nil },
+            set: { isOn in
+                if isOn {
+                    state.loanDueAt = state.loanDueAt ?? defaultLoanDueDate
+                } else {
+                    state.loanDueAt = nil
+                }
+            }
+        )
+    }
+
+    private var dueDateValue: Binding<Date> {
+        Binding(
+            get: { state.loanDueAt ?? defaultLoanDueDate },
+            set: { state.loanDueAt = $0 }
+        )
+    }
+
+    private var lendActionLabel: String {
+        state.kind == .income ? "Borrow money" : "Lend money"
+    }
+
+    private var repaymentActionLabel: String {
+        state.kind == .income ? "Receive a repayment" : "Repay a loan"
+    }
+
+    private var directionCaption: String? {
+        guard let direction = state.loanDirection else {
+            return nil
+        }
+
+        switch direction {
+            case .lent:
+                return "Lent · Owed to me"
+            case .borrowed:
+                return "Borrowed · I owe"
+        }
+    }
+
+    private var hidesPayeeForLoan: Bool {
+        state.link == .loan && (state.loanAction == .repayment || state.selectedLoan != nil)
+    }
+
+    private var transferCounterpartAmountField: some View {
+        SecondaryAmountField(
+            label: state.transferCounterpartAmountLabel,
+            text: $state.counterpartAmountText,
+            currency: state.transferCounterpartCurrency,
+            isActive: amountEntry.active == .counterpart,
+            style: .field,
+            onTap: { beginAmountEntry(.counterpart) }
+        )
         .id("counterpart-anchor")
     }
 
@@ -623,23 +737,38 @@ public struct EntryFormView: View {
     /// each take one tap; there is no menu to open first.
     private var transferAccountsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            accountChipRow(
+            AccountChipPicker(
                 title: "From",
                 accounts: transferSourceAccounts,
-                selectedID: state.transferSourceID,
-                disabledID: nil
-            ) { id in
-                state.selectTransferSource(id)
-            }
+                selection: Binding(
+                    get: { state.transferSourceID },
+                    set: { id in
+                        guard let id else {
+                            return
+                        }
 
-            accountChipRow(
+                        state.selectTransferSource(id)
+                    }
+                ),
+                emptyMessage: "Add an account first."
+            )
+
+            AccountChipPicker(
                 title: "To",
                 accounts: transferDestinationAccounts,
-                selectedID: state.transferDestinationID,
-                disabledID: state.transferSourceID
-            ) { id in
-                state.selectTransferDestination(id)
-            }
+                selection: Binding(
+                    get: { state.transferDestinationID },
+                    set: { id in
+                        guard let id else {
+                            return
+                        }
+
+                        state.selectTransferDestination(id)
+                    }
+                ),
+                disabledID: state.transferSourceID,
+                emptyMessage: "Add another account to transfer to."
+            )
 
             if state.knownSideAccounts.isEmpty {
                 Text("Add an account in \(state.currency.code) first.")
@@ -655,53 +784,6 @@ public struct EntryFormView: View {
 
     private var transferDestinationAccounts: [Account] {
         state.kind == .transferIn ? state.knownSideAccounts : state.counterpartAccounts
-    }
-
-    private func accountChipRow(
-        title: String,
-        accounts: [Account],
-        selectedID: UUID?,
-        disabledID: UUID?,
-        onSelect: @escaping (UUID) -> Void
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            if accounts.isEmpty {
-                Text(title == "To" ? "Add another account to transfer to." : "Add an account first.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(accounts) { account in
-                            let isDisabled = account.id == disabledID
-
-                            AccountChip(
-                                account: account,
-                                isSelected: selectedID == account.id
-                            )
-                            .opacity(isDisabled ? 0.35 : 1)
-                            .disabled(isDisabled)
-                            .allowsHitTesting(!isDisabled)
-                            .onTapGesture {
-                                guard !isDisabled else {
-                                    return
-                                }
-
-                                onSelect(account.id)
-                            }
-                            .accessibilityHint(
-                                isDisabled ? "Already selected on the other side." : ""
-                            )
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-            }
-        }
     }
 
     private var categoryAndTagsSection: some View {
@@ -985,7 +1067,7 @@ public struct EntryFormView: View {
     }
 
     private func lineAmountRow(_ draft: LineDraft, index: Int) -> some View {
-        let isActive = activeAmount == .line(draft.id)
+        let isActive = amountEntry.active == .line(draft.id)
         let text = state.lineDrafts?.first { $0.id == draft.id }?.amountText ?? ""
         let displayText = text.isEmpty ? "0" : AmountEntry.groupedText(text)
 
@@ -1056,7 +1138,7 @@ public struct EntryFormView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
-            VStack(spacing: 0) {
+            FormCard {
                 HStack {
                     Text("Date")
                         .font(.subheadline)
@@ -1070,34 +1152,36 @@ public struct EntryFormView: View {
                     )
                     .labelsHidden()
                 }
-                .detailRow()
+                .formRow()
 
-                Divider()
-                    .padding(.leading, 14)
+                if !hidesPayeeForLoan {
+                    Divider()
+                        .padding(.leading, 14)
 
-                HStack {
-                    Text("Payee")
-                        .font(.subheadline)
+                    HStack {
+                        Text("Payee")
+                            .font(.subheadline)
 
-                    Spacer(minLength: 12)
+                        Spacer(minLength: 12)
 
-                    VStack(alignment: .trailing, spacing: 2) {
-                        TextField("Optional", text: $state.payee)
-                            .multilineTextAlignment(.trailing)
-                            .focused($focusedText, equals: .payee)
+                        VStack(alignment: .trailing, spacing: 2) {
+                            TextField("Optional", text: $state.payee)
+                                .multilineTextAlignment(.trailing)
+                                .focused($focusedText, equals: .payee)
 
-                        if !state.channelName.isEmpty {
-                            Text("via \(state.channelName)")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        } else if state.entry?.isConfirmationOnly == true {
-                            Text("From a bank receipt")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                            if !state.channelName.isEmpty {
+                                Text("via \(state.channelName)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            } else if state.entry?.isConfirmationOnly == true {
+                                Text("From a bank receipt")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
+                    .formRow()
                 }
-                .detailRow()
 
                 Divider()
                     .padding(.leading, 14)
@@ -1116,14 +1200,6 @@ public struct EntryFormView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
             }
-            .background(.quaternary.opacity(0.25), in: .rect(cornerRadius: 14))
         }
-    }
-}
-
-extension View {
-    fileprivate func detailRow() -> some View {
-        padding(.horizontal, 14)
-            .frame(minHeight: 46)
     }
 }
